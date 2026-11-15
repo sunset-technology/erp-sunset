@@ -3981,7 +3981,7 @@ const CC_MESES = ["Ene","Feb","Mar","Abr","May","Jun","Jul","Ago","Sep","Oct","N
 const CC_CAMPOS = {
   personas: ["Title","Email","Rol","Area","Filial","MonedaSueldo","FechaAlta","FechaBaja","HorasMes","Notas"],
   escenarios: ["Title","Anio","Tipo","Version","Estado","Vigente","BasadoEnLookupId","MesDesde","MesHasta","FechaAprobacion","AprobadoPor",
-    "FacturacionUSD","VentaAdjudicadaUSD","HorasCargadas","Ocupacion","TC_ARS","TC_EUR","CargasSocialesPct","SACPct","AjusteSalarialPct","MargenBrutoPct","DeduccionesPct","EbitdaObjetivoPct","Notas"],
+    "FacturacionUSD","VentaAdjudicadaUSD","HorasCargadas","Ocupacion","TC_ARS","TC_EUR","CargasSocialesPct","SACPct","AjusteSalarialPct","MargenBrutoPct","DeduccionesPct","EbitdaObjetivoPct","SupuestosVenta","Notas"],
   movimientos: ["Title","EscenarioLookupId","Anio","Mes","Categoria","Concepto","PersonaLookupId","Filial","Moneda","Monto","TipoCambio",
     "MontoUSD","Origen","Fuente","Notas"],
   parametros: ["Title","Anio","TipoDato","EscenarioOrigen","EstructuraTotalUSD","NominaDirectaUSD","EstructuraSinDirectaUSD","FacturacionUSD",
@@ -4251,27 +4251,87 @@ function ccHtmlResumen(){
   return h;
 }
 
-// ---- Facturación necesaria (cascada como el Excel del centro de costos) ----
-// Ganancia bruta = Facturación × Margen bruto · Ganancia neta = Bruta × (1 − Deducciones) · EBITDA = Neta − Estructura total.
-// Mínimo para cubrir costos (EBITDA 0): Estructura ÷ (MB × (1 − D)). Mínimo con ganancia: EBITDA = objetivo % de la facturación
-// → Estructura ÷ (MB × (1 − D) − objetivo). Los supuestos son del escenario; si el escenario no los tiene, se usan los del
-// escenario de comparación o del presupuesto vigente del año.
+// ---- Venta necesaria (cascada inversa) ----
+// Se parte del resultado que se quiere y se sube hasta la venta:
+//   Resultado neto = reserva (meses de nómina, descontando la caja al 1/1) + reparto a socios
+//   Resultado antes del impuesto = Resultado neto ÷ (1 − Ganancias)
+//   Margen neto = Estructura (sin comisiones) + Comisión + Resultado antes del impuesto
+//     Comisión = % × participación del comercial × Margen neto  →  Margen neto = (Estructura + Resultado AI) ÷ (1 − % × participación)
+//   Venta = Margen neto ÷ (Margen bruto % − Costos indirectos % de la venta)
+// Nómina = Nómina directa + Nómina indirecta + CEO. Las comisiones cargadas en el escenario no entran en la estructura:
+// pasan a ser variables (se calculan con el margen neto vendido). Escenarios Espectacular y Excepcional = venta objetivo × multiplicador.
+// Los supuestos van en la columna SupuestosVenta (texto, JSON) de CC_Escenarios.
 const CC_COL = { erp: "#2a78d6", minimo: "#eb6834", objetivo: "#1baf7a" }; // validados con validate_palette.js (light)
+const CC_SUP_DEF = { mb: null, ind: 0, gan: 0.35, part: 1, caja: 0, otros: 0, sim: null,
+  medio: { meses: 0, rep: 0, com: 0 }, obj: { meses: 0, rep: 0, com: 0 }, esp: { mult: 1.25, com: 0 }, exc: { mult: 1.5, com: 0 } };
+// [ruta, tipo, etiqueta, ayuda] — pct se edita en % y se guarda como fracción
+const CC_SUP_GEN = [
+  ["mb", "pct", "Margen bruto", "Venta menos costos directos del proyecto (HW, SW, servicios de terceros)"],
+  ["ind", "pct", "Costos indirectos", "% de la venta: IIBB, retenciones, seguros, Adquira, etc."],
+  ["gan", "pct", "Impuesto a las ganancias", "% sobre el resultado antes del impuesto"],
+  ["part", "pct", "Ventas del comercial", "Parte del margen neto que vende el comercial que cobra comisión"],
+  ["caja", "usd", "Caja al 1 de enero", "Saldo en el banco al empezar el año: se descuenta de la reserva a juntar"],
+  ["otros", "usd", "Otros costos a estimar", "Costos anuales que todavía no están cargados como movimientos (contador, alquiler, bancos…)"],
+];
+const CC_SUP_ESC = [ // [clave, nombre, campos]
+  ["medio", "Medio", ["meses", "rep", "com"]],
+  ["obj", "Objetivo", ["meses", "rep", "com"]],
+  ["esp", "Espectacular", ["mult", "com"]],
+  ["exc", "Excepcional", ["mult", "com"]],
+];
+function ccSupNorm(x){
+  const n = v => v === "" || v == null || isNaN(Number(v)) ? null : Number(v);
+  const r = JSON.parse(JSON.stringify(CC_SUP_DEF));
+  if(!x || typeof x !== "object") return r;
+  ["mb", "ind", "gan", "part", "caja", "otros", "sim"].forEach(k => { if(k in x) r[k] = n(x[k]); });
+  CC_SUP_ESC.forEach(([k, , campos]) => campos.forEach(c => { if(x[k] && c in x[k]) r[k][c] = n(x[k][c]); }));
+  return r;
+}
+function ccSupDe(x){
+  if(!x || !x.SupuestosVenta) return null;
+  try { return { v: ccSupNorm(JSON.parse(x.SupuestosVenta)), fuente: x }; } catch(err){ return null; }
+}
 function ccSupuestos(e, comp){
-  const de = x => x && ccN(x.MargenBrutoPct) != null
-    ? { mb: ccN(x.MargenBrutoPct), d: ccN(x.DeduccionesPct) ?? 0, obj: ccN(x.EbitdaObjetivoPct) ?? 0, fuente: x } : null;
   const vig = cc.escenarios.find(x => ccN(x.Anio) === ccN(e.Anio) && ccEsPresupuesto(x) && x.Vigente);
-  const ultimo = [...cc.escenarios].sort((x, y) => ccN(y.Anio) - ccN(x.Anio)).find(x => ccN(x.MargenBrutoPct) != null);
-  return de(e) || de(comp) || de(vig) || de(ultimo) || null;
+  const ultimo = [...cc.escenarios].sort((x, y) => ccN(y.Anio) - ccN(x.Anio)).find(x => ccSupDe(x));
+  return ccSupDe(e) || ccSupDe(comp) || ccSupDe(vig) || ccSupDe(ultimo) || null;
 }
-function ccCascada(F, E, s){
-  if(F == null) return null;
-  const bruta = F * s.mb, neta = bruta * (1 - s.d), ebitda = neta - E, k = s.mb * (1 - s.d);
-  return { F, bruta, neta, E, ebitda, pct: F ? ebitda / F : null, minimo: k > 0 ? E / k : null }; // minimo: con la estructura de esta columna
+// Base del escenario: estructura sin comisiones + otros a estimar, nómina mensual (con CEO)
+function ccVentaBase(e, t, s){
+  const n = ccMesesDe(e).length, tot = c => t.porCat[c] ? t.porCat[c].total : 0;
+  const nomina = tot("Nómina directa") + tot("Nómina indirecta") + tot("CEO"), comFijas = tot("Comisiones");
+  return { n, nomina, nomMes: nomina / n, comFijas, otros: s.otros || 0, E: t.total - comFijas + (s.otros || 0), k: (s.mb ?? 0) - (s.ind || 0) };
 }
-function ccMinimos(E, s){
-  const k = s.mb * (1 - s.d);
-  return { k, minimo: k > 0 ? E / k : null, objetivo: k - s.obj > 0 ? E / (k - s.obj) : null };
+function ccVentaReq(b, s, sc){
+  const retener = Math.max((sc.meses || 0) * b.nomMes - (s.caja || 0), 0);
+  const pre = (retener + (sc.rep || 0)) / (1 - (s.gan || 0));
+  const f = 1 - (sc.com || 0) * (s.part ?? 1);
+  return b.k > 0 && f > 0 && s.gan < 1 ? (b.E + pre) / f / b.k : null;
+}
+function ccVentaCasc(V, com, rep, b, s){
+  if(V == null) return null;
+  const MB = V * s.mb, ind = V * (s.ind || 0), MN = V * b.k, comi = (com || 0) * (s.part ?? 1) * MN;
+  const pre = MN - comi - b.E, imp = Math.max(pre, 0) * (s.gan || 0), neto = pre - imp;
+  const reparto = Math.min(rep || 0, Math.max(neto, 0)), reserva = neto - reparto, cajaFin = (s.caja || 0) + reserva;
+  return { V, dir: V - MB, MB, ind, MN, com: com || 0, comi, E: b.E, pre, imp, neto, reparto, reserva, cajaFin, meses: b.nomMes ? cajaFin / b.nomMes : null };
+}
+// Escalones de comisión según la venta alcanzada (tasa plana sobre todo el margen neto del comercial, como lo definió Gerencia)
+function ccVentaEscenarios(b, s){
+  const Vp = ccVentaReq(b, s, { meses: 0, rep: 0, com: 0 }), Vm = ccVentaReq(b, s, s.medio), Vo = ccVentaReq(b, s, s.obj);
+  const Ve = Vo != null ? Vo * (s.esp.mult || 0) : null, Vx = Vo != null ? Vo * (s.exc.mult || 0) : null;
+  const tramos = [ // de mayor a menor
+    { V: Vx, com: s.exc.com, rep: s.obj.rep, nombre: "Excepcional" }, { V: Ve, com: s.esp.com, rep: s.obj.rep, nombre: "Espectacular" },
+    { V: Vo, com: s.obj.com, rep: s.obj.rep, nombre: "Objetivo" }, { V: Vm, com: s.medio.com, rep: s.medio.rep, nombre: "Medio" },
+    { V: Vp, com: 0, rep: 0, nombre: "Peor" }];
+  const tramo = V => tramos.find(x => x.V != null && V >= x.V - 0.5) || { com: 0, rep: 0, nombre: "Pérdida" };
+  return { Vp, Vm, Vo, Ve, Vx, tramo,
+    cols: [
+      { nombre: "Peor", sub: "cubre los costos", c: ccVentaCasc(Vp, 0, 0, b, s), color: CC_COL.minimo },
+      { nombre: "Medio", sub: `${ccR(s.medio.meses || 0, 1)} meses + ${usdA(s.medio.rep || 0)}`, c: ccVentaCasc(Vm, s.medio.com, s.medio.rep, b, s) },
+      { nombre: "Objetivo", sub: `${ccR(s.obj.meses || 0, 1)} meses + ${usdA(s.obj.rep || 0)}`, c: ccVentaCasc(Vo, s.obj.com, s.obj.rep, b, s), color: CC_COL.objetivo },
+      { nombre: "Espectacular", sub: `objetivo × ${ccR(s.esp.mult || 0, 2)}`, c: ccVentaCasc(Ve, s.esp.com, s.obj.rep, b, s) },
+      { nombre: "Excepcional", sub: `objetivo × ${ccR(s.exc.mult || 0, 2)}`, c: ccVentaCasc(Vx, s.exc.com, s.obj.rep, b, s) },
+    ] };
 }
 // Facturación del ERP (hitos de Proyectos_ERP) por mes del año, por fecha plan vigente (o comercial si falta).
 function ccFacturacionERP(anio){
@@ -4288,37 +4348,61 @@ function ccFacturacionERP(anio){
   }));
   return r;
 }
-// Cuadro "Facturación necesaria": los supuestos (margen bruto, deducciones, EBITDA ideal) se editan en el mismo cuadro y los
-// números se recalculan en vivo; "Guardar" los graba en el escenario (se puede aunque esté Aprobado o Cerrado: no toca movimientos).
-// Valores iniciales: los guardados en el escenario → comparado → presupuesto vigente del año → el escenario más reciente que tenga.
-const ccSupTmp = {}; // escId → { mb, d, obj } editados y todavía sin guardar
+// Cuadro "Venta necesaria": supuestos editables en el mismo cuadro, recalculo en vivo; "Guardar" los graba en el escenario
+// (se puede aunque esté Aprobado o Cerrado: no toca movimientos). Valores iniciales: escenario → comparado → presupuesto vigente → el más reciente.
+const ccSupTmp = {}; // escId → supuestos editados y todavía sin guardar
+function ccSupInput(ruta, tipo, val, escId, ancho){
+  const id = "ccS_" + ruta.replace(".", "_");
+  const v = val == null ? "" : tipo === "pct" ? ccR(val * 100, 4) : ccR(val, 2);
+  return `<span style="display:inline-flex;align-items:center;gap:4px;">${tipo === "usd" ? "$" : ""}<input type="number" step="any" min="0" id="${id}" data-ruta="${ruta}" data-tipo="${tipo}" value="${v}"
+    oninput="ccSupCambio('${escapeHtml(escId)}')" style="width:${ancho || (tipo === "usd" ? 100 : 66)}px;padding:5px 6px;border:1px solid var(--gris-claro);border-radius:6px;font-size:13px;color:var(--texto);">${tipo === "pct" ? " %" : tipo === "mult" ? " ×" : ""}</span>`;
+}
 function ccHtmlFacturacion(e, t, comp, tc){
   const base = ccSupuestos(e, comp);
-  const v = ccSupTmp[e.id] || base || { mb: null, d: null, obj: null };
-  const puede = ccPuedeEditar !== false;
-  const inp = (id, lbl, val, hint) => `<label style="display:flex;flex-direction:column;gap:3px;font-size:11.5px;color:var(--gris);" title="${escapeHtml(hint)}">${lbl}
-    <span style="display:flex;align-items:center;gap:4px;"><input type="number" step="any" min="0" max="99.99" id="${id}" value="${val == null ? "" : ccR(val * 100, 4)}" oninput="ccSupCambio('${escapeHtml(e.id)}')"
-      style="width:78px;padding:6px 7px;border:1px solid var(--gris-claro);border-radius:6px;font-size:13px;color:var(--texto);"> %</span></label>`;
+  const v = ccSupTmp[e.id] || (base ? base.v : ccSupNorm(null));
+  const puede = ccPuedeEditar !== false, id = e.id;
+  const lab = (txt, hint, inner) => `<label style="display:flex;flex-direction:column;gap:3px;font-size:11.5px;color:var(--gris);" title="${escapeHtml(hint)}">${txt}${inner}</label>`;
+  const gen = CC_SUP_GEN.map(([r, tp, txt, hint]) => lab(txt, hint, ccSupInput(r, tp, v[r], id))).join("");
+  const celdaEsc = (k, c) => {
+    const tp = c === "com" ? "pct" : c === "rep" ? "usd" : c === "mult" ? "mult" : "num";
+    return `<td class="n">${ccSupInput(`${k}.${c}`, tp, v[k][c], id, c === "rep" ? 90 : 58)}</td>`;
+  };
+  const filasEsc = CC_SUP_ESC.map(([k, nom, campos]) => `<tr><td>${nom}</td>${["meses", "rep", "mult", "com"].map(c => campos.includes(c) ? celdaEsc(k, c) : `<td class="n" style="color:var(--gris)">${c === "mult" ? "—" : "como objetivo"}</td>`).join("")}</tr>`).join("");
   return `<div class="panel" id="ccFactPanel">
-    <div style="display:flex;align-items:flex-end;gap:14px;flex-wrap:wrap;margin-bottom:14px;">
-      <h3 style="margin:0 auto 6px 0;">Facturación necesaria — ${escapeHtml(e.Title)}</h3>
-      ${inp("ccSupMb", "Ganancia bruta", v.mb, "Margen bruto: lo que queda de cada dólar facturado después de proveedores y licencias")}
-      ${inp("ccSupD", "Deducciones (bruta → neta)", v.d, "Impuestos, comisiones u otros descuentos sobre la ganancia bruta")}
-      ${inp("ccSupObj", "EBITDA ideal", v.obj, "Ganancia mínima sobre la facturación para que tenga sentido la empresa")}
-      ${puede ? `<button class="btn btn-primario" id="ccSupGuardar" onclick="ccGuardarSupInline('${escapeHtml(e.id)}')" style="display:${ccSupTmp[e.id] ? "" : "none"};">Guardar en el escenario</button>` : ""}
+    <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:10px;">
+      <h3 style="margin:0 auto 0 0;">Venta necesaria — ${escapeHtml(e.Title)}</h3>
+      ${puede ? `<button class="btn btn-primario" id="ccSupGuardar" onclick="ccGuardarSupInline('${escapeHtml(id)}')" style="display:${ccSupTmp[id] ? "" : "none"};">Guardar en el escenario</button>` : ""}
     </div>
-    <div id="ccSupFuente" style="font-size:11.5px;color:var(--gris);margin:-6px 0 12px;">${ccSupFuenteTxt(e, base)}</div>
+    <div id="ccSupFuente" style="font-size:11.5px;color:var(--gris);margin:0 0 12px;">${ccSupFuenteTxt(e, base)}</div>
+    <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end;margin-bottom:14px;">${gen}</div>
+    <div class="cc-scroll" style="margin-bottom:14px;"><table class="simple" style="width:auto;">
+      <thead><tr><th>Escenario</th><th class="n" title="Meses de nómina (con CEO) que tienen que quedar en el banco a fin de año">Reserva (meses de nómina)</th>
+        <th class="n">Reparto a socios (USD)</th><th class="n">Venta = objetivo ×</th><th class="n" title="% del margen neto que vende el comercial">Comisión</th></tr></thead>
+      <tbody><tr><td>Peor</td><td class="n" style="color:var(--gris)">0</td><td class="n" style="color:var(--gris)">0</td><td class="n" style="color:var(--gris)">—</td><td class="n" style="color:var(--gris)">0 %</td></tr>${filasEsc}</tbody></table></div>
+    <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end;margin-bottom:14px;">
+      ${lab("Simular una venta de", "Venta nominal del año para ver el resultado (vacío = no simular)", ccSupInput("sim", "usd", v.sim, id, 120))}
+    </div>
     <div id="ccFactRes">${ccHtmlFactResultados(e, t, comp, tc, v)}</div>
   </div>`;
 }
 function ccSupFuenteTxt(e, base){
   if(ccSupTmp[e.id]) return "✏️ Valores editados, todavía sin guardar: los números de abajo ya los usan.";
-  if(!base) return "Cargá los porcentajes de arriba: los números se calculan mientras escribís.";
+  if(!base) return "Cargá los supuestos: los números se calculan mientras escribís. Hace falta al menos el margen bruto.";
   return base.fuente.id === e.id ? "Supuestos guardados en este escenario." : `Supuestos tomados de <strong>${escapeHtml(base.fuente.Title)}</strong> (este escenario no tiene los suyos). Si los cambiás y guardás, quedan en ${escapeHtml(e.Title)}.`;
 }
+function ccSupLeerInputs(){
+  const r = ccSupNorm(null);
+  document.querySelectorAll("#ccFactPanel input[data-ruta]").forEach(inp => {
+    const s = inp.value.trim(), tp = inp.dataset.tipo;
+    let val = s === "" ? null : Number(s);
+    if(val != null && tp === "pct") val = val / 100;
+    const [a, b] = inp.dataset.ruta.split(".");
+    if(b) r[a][b] = val; else r[a] = val;
+  });
+  return r;
+}
 function ccSupCambio(escId){
-  const leer = id => { const s = ccV(id); return s === "" ? null : Number(s) / 100; };
-  ccSupTmp[escId] = { mb: leer("ccSupMb"), d: leer("ccSupD"), obj: leer("ccSupObj") };
+  ccSupTmp[escId] = ccSupLeerInputs();
   const e = ccEsc(escId), t = ccTotales(e.id), comp = ccComparacion(e), tc = comp ? ccTotales(comp.id) : null;
   document.getElementById("ccFactRes").innerHTML = ccHtmlFactResultados(e, t, comp, tc, ccSupTmp[escId]);
   document.getElementById("ccSupFuente").innerHTML = ccSupFuenteTxt(e, ccSupuestos(e, comp));
@@ -4328,66 +4412,81 @@ function ccSupCambio(escId){
 async function ccGuardarSupInline(escId){
   const v = ccSupTmp[escId];
   if(!v) return;
-  if([v.mb, v.d, v.obj].some(x => x != null && (isNaN(x) || x < 0 || x >= 1))) return mostrarToast("Los porcentajes tienen que estar entre 0 y 99,99 %.");
+  const pcts = [v.mb, v.ind, v.gan, ...CC_SUP_ESC.map(([k]) => v[k].com)];
+  if(pcts.some(x => x != null && (isNaN(x) || x < 0 || x >= 1)) || (v.part != null && (v.part < 0 || v.part > 1))) return mostrarToast("Los porcentajes tienen que estar entre 0 y 99,99 % (ventas del comercial, hasta 100 %).");
   const b = document.getElementById("ccSupGuardar");
   b.disabled = true;
   try{
-    const campos = { MargenBrutoPct: v.mb, DeduccionesPct: v.d, EbitdaObjetivoPct: v.obj };
+    const campos = { SupuestosVenta: JSON.stringify(v) };
     await ccActualizar("escenarios", escId, campos);
     Object.assign(ccEsc(escId), campos);
     delete ccSupTmp[escId];
     mostrarToast("Supuestos guardados en el escenario");
     renderCC();
-  } catch(err){ ccError(err); b.disabled = false; }
+  } catch(err){
+    const m = ccMsgError(err);
+    mostrarToast(/SupuestosVenta|not recognized|does not exist/i.test(m) ? "⚠ Falta la columna SupuestosVenta (Varias líneas de texto, sin formato) en CC_Escenarios." : "⚠ " + m);
+    console.error(err);
+    b.disabled = false;
+  }
 }
 function ccHtmlFactResultados(e, t, comp, tc, v){
-  const meses = ccMesesDe(e), E = t.total;
-  const s = v && v.mb != null && !isNaN(v.mb) ? { mb: v.mb, d: v.d && !isNaN(v.d) ? v.d : 0, obj: v.obj && !isNaN(v.obj) ? v.obj : 0 } : null;
-  const mn = s ? ccMinimos(E, s) : { minimo: null, objetivo: null, k: null };
-  const erp = ccFacturacionERP(ccN(e.Anio)), Ferp = erp.totEnv + erp.totPend;
+  const s = ccSupNorm(v), b = ccVentaBase(e, t, s), meses = ccMesesDe(e), anio = ccN(e.Anio);
+  const erp = ccFacturacionERP(anio), Ferp = erp.totEnv + erp.totPend;
   const tile = (num, lbl, sub, color) => `<div class="stat-tile"><div class="num" ${color ? `style="color:${color}"` : ""}>${num}</div><div class="lbl">${lbl}</div>${sub ? `<div class="sub">${sub}</div>` : ""}</div>`;
-  const anio = ccN(e.Anio), hoyA = new Date().getFullYear();
-  const hoyM = hoyA === anio ? new Date().getMonth() + 1 : (anio < hoyA ? 12 : 0);
-  const acum = (obj, hasta) => meses.filter(m => m <= hasta).reduce((a, m) => a + (obj[m] || 0), 0);
-  const minHoy = mn.minimo != null ? acum(t.porMes, hoyM) / mn.k : null, factHoy = acum(erp.enviada, hoyM);
+  const nota = txt => `<div class="motivo-chip" style="max-width:none;margin-top:10px;">${txt}</div>`;
+  const ok = s.mb != null && b.k > 0;
+  const es = ok ? ccVentaEscenarios(b, s) : null;
+  const tObj = es && es.cols[2].c;
   let h = `<div class="grid-stats" style="margin-bottom:16px;">
-    ${tile(usdA(E), "Costo total (estructura)", `${usdA(E / meses.length)} por mes`)}
-    ${tile(mn.minimo == null ? "—" : usdA(mn.minimo), "Facturación mínima", mn.minimo == null ? (s ? "el margen no alcanza" : "falta la ganancia bruta") : `${usdA(mn.minimo / meses.length)} por mes · cubre los costos (EBITDA 0)`, mn.minimo == null ? null : "var(--azul-oscuro)")}
-    ${tile(mn.objetivo == null ? "—" : usdA(mn.objetivo), `Facturación ideal${s && s.obj ? ` (EBITDA ${ccPct(s.obj)})` : ""}`, mn.objetivo == null ? (s ? "inalcanzable con este margen" : "falta la ganancia bruta") : s.obj ? `${usdA(mn.objetivo / meses.length)} por mes · EBITDA ${usdA(mn.objetivo * s.obj)}` : "cargá el EBITDA ideal", mn.objetivo == null ? null : "var(--ok)")}
-    ${erp.hayDatos ? tile(usdA(Ferp), `Facturación ${anio} en el ERP`, `${usdA(erp.totEnv)} facturado + ${usdA(erp.totPend)} a facturar${mn.minimo ? ` · ${ccPct(Ferp / mn.minimo)} del mínimo` : ""}${hoyM && hoyM < 12 && minHoy != null ? `<br>A ${CC_MESES[hoyM - 1].toLowerCase()}: facturado ${usdA(factHoy)} vs. mínimo acumulado ${usdA(minHoy)}` : ""}`, mn.minimo ? (Ferp >= mn.minimo ? "var(--ok)" : "var(--danger)") : null)
+    ${tile(usdA(b.E), "Estructura del año (sin comisiones)", `${usdA(b.E / b.n)} por mes · nómina con CEO ${usdA(b.nomMes)} por mes`)}
+    ${tile(es && es.Vp != null ? usdA(es.Vp) : "—", "Venta mínima (peor escenario)", es && es.Vp != null ? `margen neto ${usdA(es.cols[0].c.MN)} · solo cubre los costos` : ok ? "" : "falta el margen bruto", es ? CC_COL.minimo : null)}
+    ${tile(tObj ? usdA(tObj.V) : "—", "Venta objetivo", tObj ? `margen neto ${usdA(tObj.MN)} · ${usdA(tObj.V / b.n)} por mes` : ok ? "inalcanzable con estos supuestos" : "falta el margen bruto", tObj ? "var(--ok)" : null)}
+    ${erp.hayDatos ? tile(usdA(Ferp), `Facturación ${anio} en el ERP`, `${usdA(erp.totEnv)} facturado + ${usdA(erp.totPend)} a facturar${tObj ? ` · ${ccPct(Ferp / tObj.V)} del objetivo` : ""}`, es ? (Ferp >= (es.Vp || 0) ? "var(--ok)" : "var(--danger)") : null)
       : tile("—", "Facturación del ERP", "sin acceso a los proyectos del ERP")}
   </div>`;
-  // Cuadro por categoría: cuánto cuesta cada línea y cuánto hay que facturar para cubrirla
+  if(!ok) return h + nota(s.mb == null ? "Cargá el margen bruto para calcular la venta." : "El margen bruto tiene que ser mayor que los costos indirectos.");
+  // Cascada: columnas = escenarios + simulación + ERP
+  const cols = es.cols.filter(c => c.c);
+  if(s.sim){ const tr = es.tramo(s.sim); cols.push({ nombre: "Simulación", sub: `tramo ${tr.nombre}`, c: ccVentaCasc(s.sim, tr.com, tr.rep, b, s), sim: true }); }
+  const Fesc = ccN(e.FacturacionUSD);
+  if(Fesc){ const tr = es.tramo(Fesc); cols.push({ nombre: e.Tipo === "Real" ? `Facturado ${anio}` : "Facturación del escenario", sub: `${e.Tipo === "Real" ? "según los CANS" : "cargada en el escenario"} · tramo ${tr.nombre}`, c: ccVentaCasc(Fesc, tr.com, tr.rep, b, s) }); }
+  if(erp.hayDatos && Ferp){ const tr = es.tramo(Ferp); cols.push({ nombre: `ERP ${anio}`, sub: `facturado + a facturar · tramo ${tr.nombre}`, c: ccVentaCasc(Ferp, tr.com, tr.rep, b, s), color: CC_COL.erp }); }
+  const usdSig = x => `<span style="color:${x < -0.5 ? "var(--danger)" : "inherit"}">${usdA(x)}</span>`;
+  const pctV = (x, c) => c.V ? `<div style="font-size:10.5px;color:var(--gris);font-weight:400;">${ccPct(x / c.V)}</div>` : "";
+  const fila = (lbl, f, opt = {}) => `<tr${opt.tot ? ' class="cc-tot"' : opt.sub ? ' class="cc-sub"' : ""}><td>${lbl}</td>${cols.map(col => {
+    const x = f(col.c, col); return `<td class="n">${x == null ? "—" : opt.txt ? x : (opt.menos && Math.abs(x) > 0.5 ? "− " : "") + usdSig(x) + (opt.sinPct ? "" : pctV(x, col.c))}</td>`; }).join("")}</tr>`;
+  h += `<div class="cc-scroll"><table class="simple"><thead><tr><th>Resultado según venta</th>${cols.map(c => `<th class="n" style="white-space:normal;max-width:150px;">${c.color ? `<span style="color:${c.color}">●</span> ` : ""}${escapeHtml(c.nombre)}<div style="font-weight:400;font-size:10.5px;color:var(--gris);">${escapeHtml(c.sub)}</div></th>`).join("")}</tr></thead><tbody>
+    ${fila("<strong>Venta</strong>", c => c.V, { tot: true, sinPct: true })}
+    ${fila("Costos directos (HW, SW, terceros)", c => c.dir, { menos: true })}
+    ${fila(`Margen bruto (${ccPct(s.mb)})`, c => c.MB, { tot: true })}
+    ${fila("Costos indirectos (IIBB, retenciones, seguros…)", c => c.ind, { menos: true })}
+    ${fila("<strong>Margen neto</strong>", c => c.MN, { tot: true })}
+    ${fila(`Comisión del comercial (sobre ${ccPct(s.part ?? 1)} del margen neto)`, c => c.comi, { menos: true })}
+    ${fila("&nbsp;&nbsp;tasa de comisión", c => ccPct(c.com), { txt: true, sub: true })}
+    ${fila("Estructura (sin comisiones)", c => c.E, { menos: true })}
+    ${fila("Resultado antes del impuesto", c => c.pre, { tot: true })}
+    ${fila(`Impuesto a las ganancias (${ccPct(s.gan || 0)})`, c => c.imp, { menos: true })}
+    ${fila("<strong>Resultado neto</strong>", c => c.neto, { tot: true })}
+    ${fila("&nbsp;&nbsp;→ Reparto a socios", c => c.reparto, { sub: true })}
+    ${fila("&nbsp;&nbsp;→ Queda en la empresa", c => c.reserva, { sub: true })}
+    ${fila("Caja a fin de año", c => `${usdSig(c.cajaFin)}<div style="font-size:10.5px;color:var(--gris);font-weight:400;">${c.meses == null ? "" : c.meses.toLocaleString("es-AR", { maximumFractionDigits: 1 }) + " meses de nómina"}</div>`, { txt: true })}
+  </tbody></table></div>`;
+  // Cuadro por categoría: cuánto cuesta cada línea y cuánta venta hace falta para cubrirla (escenario peor)
   const cats = [...CC_CATEGORIAS, ...Object.keys(t.porCat)].filter((c, i, a) => a.indexOf(c) === i && t.porCat[c]);
-  const fMin = c => mn.minimo == null ? "—" : usdA(c / mn.k), fIdeal = c => mn.objetivo == null ? "—" : usdA(c * mn.objetivo / E);
-  h += `<div class="cc-scroll"><table class="simple"><thead><tr><th>Costos por categoría</th><th class="n">Costo anual</th><th class="n">Por mes</th><th class="n">% del total</th>
-      <th class="n">Facturación mínima</th><th class="n">Facturación ideal</th></tr></thead><tbody>
-    ${cats.map(c => { const x = t.porCat[c].total; return `<tr><td>${escapeHtml(c)}</td><td class="n">${usdA(x)}</td><td class="n">${usdA(x / meses.length)}</td><td class="n">${E ? ccPct(x / E) : "—"}</td><td class="n">${fMin(x)}</td><td class="n">${fIdeal(x)}</td></tr>`; }).join("")}
-    <tr class="cc-tot"><td>Total</td><td class="n">${usdA(E)}</td><td class="n">${usdA(E / meses.length)}</td><td class="n">100%</td><td class="n">${fMin(E)}</td><td class="n">${fIdeal(E)}</td></tr>
+  const filaCat = (nom, x, nota2) => `<tr><td>${escapeHtml(nom)}${nota2 ? ` <span style="color:var(--gris);font-size:11px;">${nota2}</span>` : ""}</td><td class="n">${usdA(x)}</td><td class="n">${usdA(x / b.n)}</td>
+    <td class="n">${nota2 ? "—" : ccPct(x / b.E)}</td><td class="n">${nota2 ? "—" : usdA(x / b.k)}</td></tr>`;
+  h += `<div class="cc-scroll" style="margin-top:16px;"><table class="simple"><thead><tr><th>Costos por categoría</th><th class="n">Costo anual</th><th class="n">Por mes</th><th class="n">% de la estructura</th>
+      <th class="n" title="Venta que hace falta para cubrir esa línea (margen neto = venta × (margen bruto − indirectos))">Venta para cubrirlo</th></tr></thead><tbody>
+    ${cats.map(c => filaCat(c, t.porCat[c].total, c === "Comisiones" ? "(pasa a variable: no suma)" : "")).join("")}
+    ${b.otros ? filaCat("Otros costos a estimar", b.otros) : ""}
+    <tr class="cc-tot"><td>Estructura</td><td class="n">${usdA(b.E)}</td><td class="n">${usdA(b.E / b.n)}</td><td class="n">100%</td><td class="n">${usdA(b.E / b.k)}</td></tr>
   </tbody></table></div>`;
-  if(!s) return h + `<div class="motivo-chip" style="max-width:none;margin-top:10px;">Facturación mínima = la que, después de proveedores (ganancia bruta) y deducciones, alcanza para pagar toda la estructura. Facturación ideal = la que además deja el EBITDA ideal.</div>`;
-  // Cascada (como el Excel): columnas = escenarios de facturación
-  const cols = [
-    ["Mínima", ccCascada(mn.minimo, E, s)],
-    [`Ideal (EBITDA ${ccPct(s.obj)})`, ccCascada(mn.objetivo, E, s)],
-    [`${e.Tipo === "Real" ? "Facturación del año" : "Presupuestada"} (${e.Title})`, ccCascada(ccN(e.FacturacionUSD), E, s)],
-    ...(comp && tc ? [[`Presupuestada (${comp.Title})`, ccCascada(ccN(comp.FacturacionUSD), tc.total, ccSupuestos(comp, null) || s)]] : []),
-    ...(erp.hayDatos ? [[`ERP: facturado + a facturar ${anio}`, ccCascada(Ferp, E, s)]] : []),
-  ].filter(([, c]) => c);
-  const fila = (lbl, k, fmt) => `<tr${k === "ebitda" ? ' class="cc-tot"' : ""}><td>${lbl}</td>${cols.map(([, c]) => `<td class="n">${fmt(c[k], c)}</td>`).join("")}</tr>`;
-  const usdSig = x => x == null ? "—" : `<span style="color:${x < -0.5 ? "var(--danger)" : x > 0.5 ? "var(--ok)" : "inherit"}">${usdA(x)}</span>`;
-  h += `<div class="cc-scroll" style="margin-top:16px;"><table class="simple"><thead><tr><th>Resultado según facturación</th>${cols.map(([l]) => `<th class="n" style="white-space:normal;max-width:170px;">${escapeHtml(l)}</th>`).join("")}</tr></thead><tbody>
-    ${fila("Facturación", "F", x => usdA(x))}
-    ${fila(`Ganancia bruta (${ccPct(s.mb)})`, "bruta", x => usdA(x))}
-    ${fila(`Ganancia neta (− ${ccPct(s.d)})`, "neta", x => usdA(x))}
-    ${fila("Estructura (costo total)", "E", x => "− " + usdA(x))}
-    ${fila("EBITDA", "ebitda", usdSig)}
-    ${fila("EBITDA % de la facturación", "pct", x => x == null ? "—" : ccPct(x))}
-    ${fila("Cubre el mínimo", "F", (x, c) => c.minimo ? `<span class="cc-chip ${x >= c.minimo - 0.5 ? "Activa" : "Baja"}">${x >= c.minimo - 0.5 ? "✔ Sí" : "✖ No"} · ${ccPct(x / c.minimo)}</span>` : "—")}
-  </tbody></table></div>`;
-  h += ccHtmlGraficoFacturacion(e, t, mn, erp, meses);
-  return h + `<div class="motivo-chip" style="max-width:none;margin-top:10px;">Facturación del ERP = hitos de los proyectos por fecha plan vigente (o comercial si falta)${erp.nSinFecha ? `; <strong>${erp.nSinFecha} hitos sin fecha (${usdA(erp.sinFecha)})</strong> no entran en ningún año: cargales la fecha en Proyectos` : ""}.
-    ${e.Tipo === "Real" ? "La facturación del escenario Real sale de los hitos de los CANS." : ""}</div>`;
+  h += ccHtmlGraficoFacturacion(e, t, { minimo: es.Vp, objetivo: tObj ? tObj.V : null, k: t.total / es.Vp }, erp, meses);
+  return h + nota(`Comisión: tasa plana según el tramo alcanzado (Medio, Objetivo, Espectacular, Excepcional) sobre el margen neto que vende el comercial; en el peor escenario no hay comisión.
+    Nómina = nómina directa + indirecta + CEO${b.comFijas ? `; las comisiones cargadas en el escenario (${usdA(b.comFijas)}) no se suman a la estructura porque se calculan con la venta` : ""}.
+    Reserva = meses de nómina que tienen que quedar en el banco a fin de año, menos la caja al 1 de enero.
+    Facturación del ERP = hitos por fecha plan vigente (o comercial si falta)${erp.nSinFecha ? `; <strong>${erp.nSinFecha} hitos sin fecha (${usdA(erp.sinFecha)})</strong> no entran en ningún año` : ""}.`);
 }
 // Gráfico acumulado: mínimo y mínimo con ganancia (proporcionales a la estructura de cada mes) vs. facturación del ERP.
 function ccHtmlGraficoFacturacion(e, t, mn, erp, meses){
@@ -4407,7 +4506,7 @@ function ccHtmlGraficoFacturacion(e, t, mn, erp, meses){
   const grid = [0, .25, .5, .75, 1].map(f => { const v = max / 1.08 * f; return `<line x1="${L}" x2="${L + w}" y1="${y(v)}" y2="${y(v)}" stroke="#e5eaeb"/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end" font-size="10.5" fill="#666">${usdA(v)}</text>`; }).join("");
   const ult = pts[pts.length - 1];
   // etiquetas directas al final de cada línea, separadas si se pisan
-  const labs = [["Mínimo con ganancia", ult.obj, CC_COL.objetivo, mn.objetivo != null], ["Mínimo (costos)", ult.min, CC_COL.minimo, true], ["Facturado + a facturar", ult.plan, CC_COL.erp, erp.hayDatos], ["Facturado", ult.env, CC_COL.erp, erp.hayDatos]]
+  const labs = [["Venta objetivo", ult.obj, CC_COL.objetivo, mn.objetivo != null], ["Venta mínima", ult.min, CC_COL.minimo, true], ["Facturado + a facturar", ult.plan, CC_COL.erp, erp.hayDatos], ["Facturado", ult.env, CC_COL.erp, erp.hayDatos]]
     .filter(l => l[3]).map(l => ({ txt: l[0], yy: y(l[1]), col: l[2] })).sort((p, q) => p.yy - q.yy);
   labs.forEach((l, i) => { if(i && l.yy - labs[i - 1].yy < 13) l.yy = labs[i - 1].yy + 13; });
   const ancho = w / Math.max(meses.length - 1, 1);
@@ -4415,13 +4514,13 @@ function ccHtmlGraficoFacturacion(e, t, mn, erp, meses){
   window.__ccPts = pts.map(p => ({ mes: CC_MESES[p.m - 1], min: p.min, obj: mn.objetivo != null ? p.obj : null, env: erp.hayDatos ? p.env : null, plan: erp.hayDatos ? p.plan : null }));
   const leyenda = (col, dash, txt) => `<span><svg width="22" height="8"><line x1="0" x2="22" y1="4" y2="4" stroke="${col}" stroke-width="2" ${dash ? `stroke-dasharray="${dash}"` : ""}/></svg> ${txt}</span>`;
   return `<div style="margin-top:18px;position:relative;" id="ccGrafWrap">
-    <div style="font-size:13px;font-weight:700;margin-bottom:6px;">Facturación acumulada vs. mínimo necesario</div>
+    <div style="font-size:13px;font-weight:700;margin-bottom:6px;">Venta necesaria acumulada vs. facturación del ERP</div>
     <div style="display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--texto);margin-bottom:6px;">
-      ${leyenda(CC_COL.minimo, "5 3", "Mínimo para cubrir costos")}
-      ${mn.objetivo != null ? leyenda(CC_COL.objetivo, "5 3", "Mínimo con ganancia") : ""}
+      ${leyenda(CC_COL.minimo, "5 3", "Venta mínima (peor)")}
+      ${mn.objetivo != null ? leyenda(CC_COL.objetivo, "5 3", "Venta objetivo") : ""}
       ${erp.hayDatos ? leyenda(CC_COL.erp, "", "Facturado (ERP)") + leyenda(CC_COL.erp, "2 3", "Facturado + a facturar (ERP)") : ""}
     </div>
-    <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;" role="img" aria-label="Facturación acumulada contra el mínimo necesario">
+    <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;" role="img" aria-label="Venta necesaria acumulada contra la facturación del ERP">
       ${grid}
       ${pts.map((p, i) => `<text x="${x(i)}" y="${H - 10}" text-anchor="middle" font-size="10.5" fill="#666">${CC_MESES[p.m - 1]}</text>`).join("")}
       <path d="${path("min")}" fill="none" stroke="${CC_COL.minimo}" stroke-width="2" stroke-dasharray="6 4" stroke-linejoin="round"/>
@@ -4444,7 +4543,7 @@ function ccTip(ev, i){
   cross.setAttribute("x1", cx); cross.setAttribute("x2", cx); cross.style.display = "";
   const row = (c, l, v, dash) => v == null ? "" : `<div style="display:flex;gap:8px;justify-content:space-between;"><span><svg width="16" height="8"><line x1="0" x2="16" y1="4" y2="4" stroke="${c}" stroke-width="2" ${dash ? `stroke-dasharray="${dash}"` : ""}/></svg> ${l}</span><strong>${usdA(v)}</strong></div>`;
   box.innerHTML = `<div style="font-weight:700;margin-bottom:4px;">Acumulado a ${escapeHtml(p.mes)}</div>
-    ${row(CC_COL.minimo, "Mínimo (costos)", p.min, "5 3")}${row(CC_COL.objetivo, "Mínimo con ganancia", p.obj, "5 3")}${row(CC_COL.erp, "Facturado", p.env)}${row(CC_COL.erp, "Facturado + a facturar", p.plan, "2 3")}`;
+    ${row(CC_COL.minimo, "Venta mínima", p.min, "5 3")}${row(CC_COL.objetivo, "Venta objetivo", p.obj, "5 3")}${row(CC_COL.erp, "Facturado", p.env)}${row(CC_COL.erp, "Facturado + a facturar", p.plan, "2 3")}`;
   const sr = svg.getBoundingClientRect(), wr = wrap.getBoundingClientRect();
   const px = sr.left - wr.left + cx / 760 * sr.width;
   box.style.display = "block";
@@ -4864,6 +4963,7 @@ function ccEjecutarCopia(srcId){
       HorasCargadas: ccN(s.HorasCargadas), Ocupacion: ccN(s.Ocupacion), TC_ARS: cfg.tcArs ?? ccN(s.TC_ARS), TC_EUR: cfg.tcEur ?? ccN(s.TC_EUR),
       CargasSocialesPct: ccN(s.CargasSocialesPct), SACPct: ccN(s.SACPct), AjusteSalarialPct: cfg.ajuste,
       MargenBrutoPct: ccN(s.MargenBrutoPct), DeduccionesPct: ccN(s.DeduccionesPct), EbitdaObjetivoPct: ccN(s.EbitdaObjetivoPct),
+      ...(s.SupuestosVenta ? { SupuestosVenta: s.SupuestosVenta } : {}),
       Notas: `Copiado de ${s.Title} el ${fmt(HOY_ISO)}. Ajuste salarial ${ccR(cfg.ajuste * 100, 2)}%${cfg.cats.length ? " sobre " + cfg.cats.join(", ") : ""}.`,
     });
     const ruta = await ccRutaLista("movimientos");
