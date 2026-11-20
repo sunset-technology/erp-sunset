@@ -1597,7 +1597,8 @@ function pasaFiltrosProyecto(p){
 
 function renderProyectos(){
   const cont = document.getElementById("vistaProyectos");
-  const lista = proyectos.filter(pasaFiltrosProyecto);
+  // Más nuevos arriba (orden de alta en SharePoint)
+  const lista = proyectos.filter(pasaFiltrosProyecto).sort((a,b)=>b._spId - a._spId);
   actualizarBadgeVencidos();
 
   if(lista.length === 0){
