@@ -313,6 +313,8 @@
       </div>
 
       <button class="btn-limpiar" id="btnLimpiarFin">Limpiar filtros</button>
+      <!-- Visible para PM / Gerencia (editan Proyectos_ERP) y solo si se pudo leer Oportunidades_Preventas -->
+      <button class="btn-limpiar" id="btnAltaWon" style="display:none;">➕ Alta desde Won</button>
     </div>
 
     <!-- Filtros: Dotación -->
@@ -728,6 +730,32 @@
   </div>
 </div>
 
+<div class="overlay" id="overlayAltaWon">
+  <div class="modal modal-editar">
+    <h3>Alta de proyecto desde un deal Won</h3>
+    <div class="desc">Deals ganados en el CRM que todavía no tienen proyecto en el ERP (se cruzan por número de deal = ID Proyecto).</div>
+    <div class="campo"><label>Deal ganado</label><select id="awDeal"></select>
+      <label style="display:flex;align-items:center;gap:6px;margin:6px 0 0;font-size:11.5px;font-weight:400;text-transform:none;letter-spacing:0;">
+        <input type="checkbox" id="awAnteriores" style="width:auto;margin:0;" /><span id="awAnterioresLbl"></span>
+      </label>
+    </div>
+    <div id="awForm">
+      <div class="campo"><label>Nombre del proyecto</label><input type="text" id="awNombre" /></div>
+      <div class="campo"><label>ID Proyecto (número de deal)</label><input type="text" id="awId" readonly /></div>
+      <div class="campo"><label>Cliente (a quien se le factura)</label><input type="text" id="awCliente" list="awDlClientes" /><datalist id="awDlClientes"></datalist>
+        <div class="hint" id="awClienteHint"></div></div>
+      <div class="campo"><label>Filial</label><select id="awFilial"></select><div class="hint" id="awFilialHint"></div></div>
+      <div class="campo"><label>Fecha inicio estimada (opcional)</label><input type="date" id="awInicio" /></div>
+      <div id="awResumen" style="font-size:11.5px;color:var(--gris);margin-bottom:6px;"></div>
+    </div>
+    <div class="empty-state" id="awVacio" style="display:none;padding:14px;">No hay deals Won pendientes de alta.</div>
+    <div class="modal-actions" style="margin-top:8px;">
+      <button class="btn btn-secundario" onclick="cerrarModal('overlayAltaWon')">Cancelar</button>
+      <button class="btn btn-primario" id="btnCrearAltaWon" onclick="crearProyectoDesdeWon()">Crear proyecto</button>
+    </div>
+  </div>
+</div>
+
 <div class="overlay" id="overlayEditarCliente">
   <div class="modal modal-editar">
     <h3>Cliente del proyecto</h3>
@@ -1024,6 +1052,9 @@ async function actualizarItem(nombreLista, itemId, campos){
 
 // Deals Won del CRM (Oportunidades_Preventas): { fecha de adjudicación, valor USD }. Los usa el centro de costos (venta real del año).
 const ventasGanadas = [];
+// Deals Won del CRM con los datos para dar de alta el proyecto (botón "Alta desde Won").
+const dealsWon = [];
+let oportunidadesLeidas = false;
 async function cargarDatosERP(){
   // Listas secundarias: cada una tiene permisos propios en SharePoint y no todos los roles las ven
   // (ej. Oportunidades_Preventas es del CRM). Si el usuario no tiene acceso, se toman como vacías
@@ -1190,12 +1221,21 @@ async function cargarDatosERP(){
   // --- Reservas de pipeline (oportunidades sin ganar) ---
   const oportunidadPorSpId = new Map();
   ventasGanadas.length = 0;
+  dealsWon.length = 0;
+  oportunidadesLeidas = itemsOportunidades.length > 0;
   itemsOportunidades.forEach(it=>{
     const c = camposDe(it);
     oportunidadPorSpId.set(Number(it.id), { nombre: c.Title || "", cliente: c.Cliente || "" });
-    if(c.Etapa === "Won") ventasGanadas.push({
-      fecha: soloFecha(c["Fecha_x0020_de_x0020_adjudicaci_"] || c["Fecha_x0020_de_x0020_cambio_x002"]),
-      valor: Number(c["Valorestimado_x0028_USD_x0029_"]) || 0,
+    if(c.Etapa !== "Won") return;
+    const fecha = soloFecha(c["Fecha_x0020_de_x0020_adjudicaci_"] || c["Fecha_x0020_de_x0020_cambio_x002"]);
+    const valor = Number(c["Valorestimado_x0028_USD_x0029_"]) || 0;
+    ventasGanadas.push({ fecha, valor });
+    const linkViejo = c["LinkalCANS_x002f_carpetadelproye"];
+    dealsWon.push({
+      spId: Number(it.id), numero: c.NumeroDeal || "", titulo: c.Title || "", fecha, valor,
+      cliente: c.Cliente || "", clienteFinal: c.ClienteFinal || "", pais: c["Pa_x00ed_s"] || "",
+      sucursal: c.SucursalSunsetresponsable || "", vendedor: c["Vendedor_x002f_Responsablecomerc"] || "",
+      linkCANS: c.LinkCANSTexto || (linkViejo && linkViejo.Url) || "",
     });
   });
   itemsPipeline.forEach(it=>{
@@ -1343,6 +1383,7 @@ function aplicarGatingDeRoles(){
     if(libre) libre.click();
   }
   ajustarAltoSolapas();
+  actualizarBotonAltaWon();
 }
 
 function ajustarAltoSolapas(){
@@ -3632,6 +3673,113 @@ async function guardarEditarOrden(){
     console.error(e); mostrarToast("⚠ No se pudo guardar en SharePoint — revisá la consola");
   } finally { btn.disabled = false; }
 }
+
+// ---- Alta de proyecto desde un deal Won del CRM ----
+// Pendiente = deal en Won cuyo NumeroDeal no está como ID Proyecto en Proyectos_ERP (activos ni archivados).
+// Los proyectos cargados antes del botón no tienen ID Proyecto: por eso, por defecto, solo se listan
+// los ganados desde ALTA_WON_DESDE; los anteriores se ven tildando "Incluir ganados antes…".
+const ALTA_WON_DESDE = "2026-11-01";
+const FILIAL_POR_PAIS = { "argentina":"Argentina", "peru":"EEUU" }; // el resto (Venezuela, Colombia, CENAM…) → España
+function normTxt(s){ return String(s||"").normalize("NFD").replace(/[̀-ͯ]/g,"").toLowerCase().trim(); }
+function tituloCase(s){ return String(s||"").toLowerCase().replace(/(^|[\s\-\/(])(\p{L})/gu, (m,a,b)=>a+b.toUpperCase()); }
+
+function dealsWonPendientes(incluirAnteriores){
+  const ids = new Set([...proyectos, ...proyectosArchivo].map(p=>normTxt(p.id)));
+  return dealsWon
+    .filter(d => d.numero && !ids.has(normTxt(d.numero)))
+    .filter(d => incluirAnteriores || (d.fecha || "") >= ALTA_WON_DESDE)
+    .sort((a,b)=> (b.fecha||"").localeCompare(a.fecha||"") || b.numero.localeCompare(a.numero));
+}
+
+function actualizarBotonAltaWon(){
+  const btn = document.getElementById("btnAltaWon");
+  if(!btn) return;
+  const visible = oportunidadesLeidas && tieneRol("pm","gerencia");
+  btn.style.display = visible ? "block" : "none";
+  if(!visible) return;
+  const n = dealsWonPendientes(false).length;
+  btn.textContent = n ? `➕ Alta desde Won (${n} pendiente${n>1?"s":""})` : "➕ Alta desde Won";
+}
+
+function abrirAltaWon(){
+  document.getElementById("awAnteriores").checked = false;
+  document.getElementById("awAnterioresLbl").textContent =
+    `Incluir ganados antes del ${fmt(ALTA_WON_DESDE)} (${dealsWonPendientes(true).length - dealsWonPendientes(false).length}; pueden estar ya cargados sin ID)`;
+  const clientes = [...new Set([...proyectos, ...proyectosArchivo].map(p=>p.cliente).filter(Boolean))].sort();
+  document.getElementById("awDlClientes").innerHTML = clientes.map(c=>`<option value="${escapeHtml(c)}">`).join("");
+  document.getElementById("awFilial").innerHTML = Object.keys(FILIALES).map(f=>`<option value="${escapeHtml(f)}">${escapeHtml(f)}</option>`).join("");
+  poblarDealsAltaWon();
+  abrirModal("overlayAltaWon");
+}
+
+function poblarDealsAltaWon(){
+  const lista = dealsWonPendientes(document.getElementById("awAnteriores").checked);
+  const sel = document.getElementById("awDeal");
+  sel.innerHTML = lista.map(d=>`<option value="${d.spId}">${escapeHtml(d.numero)} · ${escapeHtml(d.titulo)} · ganado ${escapeHtml(fmt(d.fecha))}</option>`).join("");
+  const hay = lista.length > 0;
+  document.getElementById("awForm").style.display = hay ? "" : "none";
+  document.getElementById("awVacio").style.display = hay ? "none" : "";
+  document.getElementById("btnCrearAltaWon").disabled = !hay;
+  if(hay) prellenarAltaWon();
+}
+
+function prellenarAltaWon(){
+  const d = dealsWon.find(x=>String(x.spId)===document.getElementById("awDeal").value);
+  if(!d) return;
+  // Nombre: título del deal sin el prefijo "CLIENTE - "; si hay cliente final distinto, va entre paréntesis
+  const i = d.titulo.indexOf(" - ");
+  let nombre = i > 0 ? d.titulo.slice(i+3).trim() : d.titulo;
+  if(d.clienteFinal && normTxt(d.clienteFinal) !== normTxt(d.cliente) && !normTxt(nombre).includes(normTxt(d.clienteFinal)))
+    nombre += ` (${tituloCase(d.clienteFinal)})`;
+  // Cliente: si ya existe en el ERP con otra grafía (TELEFONICA = Telefónica), se usa la del ERP
+  const existente = [...proyectos, ...proyectosArchivo].map(p=>p.cliente).find(c => normTxt(c) === normTxt(d.cliente));
+  const cliente = existente || tituloCase(d.cliente);
+  // Filial: la sucursal responsable del deal; si no es una filial válida, por país
+  const filial = FILIALES[d.sucursal] ? d.sucursal : (FILIAL_POR_PAIS[normTxt(d.pais)] || "España");
+  document.getElementById("awNombre").value = nombre;
+  document.getElementById("awId").value = d.numero;
+  document.getElementById("awCliente").value = cliente;
+  document.getElementById("awClienteHint").textContent = `En el CRM: ${d.cliente}${d.clienteFinal ? ` (cliente final: ${d.clienteFinal})` : ""}${existente ? " · ya existe en el ERP" : " · cliente nuevo en el ERP"}`;
+  document.getElementById("awFilial").value = filial;
+  document.getElementById("awFilialHint").textContent = `País: ${d.pais || "—"} · Sucursal responsable en el CRM: ${d.sucursal || "—"}`;
+  document.getElementById("awInicio").value = "";
+  document.getElementById("awResumen").textContent =
+    `Vendedor: ${d.vendedor || "—"} · Valor: ${usdA(d.valor)} · CANS: ${d.linkCANS ? "vinculado" : "sin link en el CRM"}. Los hitos de facturación y pago se cargan después.`;
+}
+
+async function crearProyectoDesdeWon(){
+  const d = dealsWon.find(x=>String(x.spId)===document.getElementById("awDeal").value);
+  if(!d) return;
+  const nombre = nv("awNombre"), cliente = nv("awCliente"), filial = document.getElementById("awFilial").value, inicio = nv("awInicio");
+  if(!nombre){ mostrarToast("⚠ Ingresá el nombre del proyecto"); return; }
+  if(!cliente){ mostrarToast("⚠ Ingresá el cliente"); return; }
+  if(dealsWonPendientes(true).every(x=>x.spId!==d.spId)){ mostrarToast("⚠ Ese deal ya tiene proyecto en el ERP"); return; }
+  const btn = document.getElementById("btnCrearAltaWon"); btn.disabled = true;
+  try{
+    const campos = { Title: nombre.slice(0,255), ID_x0020_Proyecto: d.numero, Cliente: cliente, Filial: filial };
+    if(d.pais) campos["Pa_x00ed_s"] = d.pais;
+    if(d.vendedor) campos.Vendedor = d.vendedor;
+    if(d.linkCANS) campos.Link_x0020_al_x0020_CANS = d.linkCANS.slice(0,255);
+    if(inicio) campos.Fecha_x0020_inicio_x0020_estimad = inicio;
+    const r = await crearItem("Proyectos_ERP", campos);
+    proyectos.push({
+      id: d.numero, _spId: Number(r.id), nombre, cliente, pm: "",
+      fechaInicioEstimada: inicio || null, fechaInicioReal: null, filial,
+      clienteRazonSocial: cliente, clienteIdFiscal: "", clienteDireccionFiscal: "", clienteEmailFacturacion: "",
+      archivado: false, fechaArchivo: null, notasCierre: "", archivadoPor: "", hitos: [],
+    });
+    cerrarModal("overlayAltaWon");
+    mostrarToast(`✓ Proyecto «${nombre}» creado (${d.numero}). Faltan PM e hitos.`);
+    refrescarTodoTrasEditar();
+    actualizarBotonAltaWon();
+  } catch(e){
+    console.error(e); mostrarToast("⚠ No se pudo crear el proyecto en SharePoint — revisá la consola");
+  } finally { btn.disabled = false; }
+}
+
+document.getElementById("btnAltaWon").addEventListener("click", abrirAltaWon);
+document.getElementById("awDeal").addEventListener("change", prellenarAltaWon);
+document.getElementById("awAnteriores").addEventListener("change", poblarDealsAltaWon);
 
 // ---- Clientes (por proyecto, y renombrar en todos) ----
 let ctxEditCli = null;
