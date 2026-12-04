@@ -315,6 +315,8 @@
       <button class="btn-limpiar" id="btnLimpiarFin">Limpiar filtros</button>
       <!-- Visible para PM / Gerencia (editan Proyectos_ERP) y solo si se pudo leer Oportunidades_Preventas -->
       <button class="btn-limpiar" id="btnAltaWon" style="display:none;">➕ Alta desde Won</button>
+      <!-- Proyectos creados por el flujo "Alta – Proyecto" (EstadoAlta = Por confirmar): PM / Gerencia -->
+      <button class="btn-limpiar" id="btnPorConfirmar" style="display:none;">✅ Proyectos por confirmar</button>
     </div>
 
     <!-- Filtros: Dotación -->
@@ -775,6 +777,26 @@
   </div>
 </div>
 
+<div class="overlay" id="overlayPorConfirmar">
+  <div class="modal modal-editar" style="width:560px;">
+    <h3>Proyectos por confirmar</h3>
+    <div class="desc">Proyectos que creó el flujo al autorizar Administración el alta. Revisá los datos, asigná el PM y confirmá. Los hitos se cargan después, desde el proyecto.</div>
+    <div class="campo"><label>Proyecto</label><select id="pcProyecto"></select></div>
+    <div id="pcForm">
+      <div id="pcResumen" style="font-size:12px;color:var(--gris);margin:-4px 0 12px;line-height:1.6;"></div>
+      <div class="campo"><label>Nombre del proyecto</label><input type="text" id="pcNombre" /></div>
+      <div class="campo"><label>PM asignado</label><select id="pcPM"></select>
+        <div class="hint">Si el PM no aparece, tiene que entrar una vez al sitio VENTAS (o al ERP) para que SharePoint lo registre.</div></div>
+      <div class="campo"><label>Fecha inicio estimada</label><input type="date" id="pcInicio" /></div>
+    </div>
+    <div class="empty-state" id="pcVacio" style="display:none;padding:14px;">No hay proyectos por confirmar.</div>
+    <div class="modal-actions">
+      <button class="btn btn-secundario" onclick="cerrarModal('overlayPorConfirmar')">Cerrar</button>
+      <button class="btn btn-primario" id="btnConfirmarProyecto" onclick="confirmarProyecto()">✅ Confirmar proyecto</button>
+    </div>
+  </div>
+</div>
+
 <div class="overlay" id="overlayRechazarAlta">
   <div class="modal modal-editar">
     <h3>Rechazar alta</h3>
@@ -1090,6 +1112,8 @@ let oportunidadesLeidas = false;
 // Pedidos de alta (lista Altas_Proyecto en VENTAS). altasLeidas = el usuario puede leer la lista.
 const altasProyecto = [];
 let altasLeidas = false;
+// Usuarios del sitio VENTAS con mail @sunset.tech ({ id, nombre, email }): para mostrar y asignar el PM.
+const usuariosSitio = [];
 async function cargarDatosERP(){
   // Listas secundarias: cada una tiene permisos propios en SharePoint y no todos los roles las ven
   // (ej. Oportunidades_Preventas es del CRM). Si el usuario no tiene acceso, se toman como vacías
@@ -1101,9 +1125,23 @@ async function cargarDatosERP(){
   const siteId = await resolverSiteId();
   await resolverListasVentas();
   const conId = NOMBRES.filter(n => listIdCache[n]);
-  const resultados = await graphGetVarios(conId.map(n => `/sites/${siteId}/lists/${listIdCache[n]}/items?$expand=fields&$top=999`));
+  // + usuarios del sitio (lista oculta "User Information List"): la columna Persona "PM asignado" guarda su Id.
+  const resultados = await graphGetVarios([
+    ...conId.map(n => `/sites/${siteId}/lists/${listIdCache[n]}/items?$expand=fields&$top=999`),
+    `/sites/${siteId}/lists/User%20Information%20List/items?$expand=fields($select=Title,EMail)&$top=999`,
+  ]);
   const itemsDe = {};
   conId.forEach((n, i) => { itemsDe[n] = resultados[i]; });
+  usuariosSitio.length = 0;
+  const rUsuarios = resultados[conId.length];
+  if(rUsuarios && !rUsuarios.error){
+    rUsuarios.value.forEach(it => {
+      const c = it.fields || {};
+      if(c.EMail && /@sunset\.tech$/i.test(c.EMail)) usuariosSitio.push({ id: Number(it.id), nombre: c.Title || c.EMail, email: c.EMail.toLowerCase() });
+    });
+    usuariosSitio.sort((a,b)=>a.nombre.localeCompare(b.nombre, "es"));
+  } else if(rUsuarios) console.warn("No se pudo leer la lista de usuarios del sitio (PM asignado):", rUsuarios.error.message);
+  const usuarioPorId = new Map(usuariosSitio.map(u=>[u.id, u]));
   const [
     itemsProyectos, itemsHitosFact, itemsHitosProv, itemsProveedores,
     itemsIngenieros, itemsHistorial, itemsAsignaciones, itemsPipeline, itemsOportunidades, itemsAltas,
@@ -1165,7 +1203,16 @@ async function cargarDatosERP(){
       _spId: Number(it.id),
       nombre: c.Title || "",
       cliente: c.Cliente || "",
-      pm: (c.PM_x0020_asignado && c.PM_x0020_asignado.LookupValue) || c.PM_x0020_asignado || "",
+      // "PM asignado" es Persona: Graph devuelve solo PM_x0020_asignadoLookupId (Id en la lista de usuarios del sitio)
+      pm: (usuarioPorId.get(num(c.PM_x0020_asignadoLookupId)) || {}).nombre || "",
+      pmId: num(c.PM_x0020_asignadoLookupId),
+      // Alta por el circuito nuevo (flujo "Alta – Proyecto"): vacío = Confirmado (proyectos anteriores)
+      estadoAlta: c.EstadoAlta || "",
+      confirmadoPor: c.ConfirmadoPor || "",
+      fechaConfirmacion: c.FechaConfirmacion || "",
+      pais: c["Pa_x00ed_s"] || "",
+      vendedor: c.Vendedor || "",
+      linkCANS: c.Link_x0020_al_x0020_CANS || "",
       fechaInicioEstimada: soloFecha(c.Fecha_x0020_inicio_x0020_estimad),
       fechaInicioReal: soloFecha(c["Fecha_x0020_inicio_x0020_real_x0"]),
       filial: c.Filial || "",
@@ -1733,7 +1780,7 @@ function renderProyecto(p){
     <div class="proyecto-head" onclick="abrirProyecto('${p.id}')">
       <div class="proyecto-titulo">
         <div class="nombre">${escapeHtml(p.nombre)}</div>
-        <div class="meta">${escapeHtml(p.cliente)} · PM: ${escapeHtml(p.pm)} · ${p.hitos.length} hito(s)${p.filial?` · Filial: ${escapeHtml(p.filial)}`:''}${estadoCierreProyecto(p).ok?' · <span class="chip-definir" style="background:#E6F4EA;color:#1E6B34;border-color:#A8D5B5;">✅ Listo para archivar</span>':''}</div>
+        <div class="meta">${escapeHtml(p.cliente)} · PM: ${escapeHtml(p.pm)} · ${p.hitos.length} hito(s)${p.filial?` · Filial: ${escapeHtml(p.filial)}`:''}${estadoCierreProyecto(p).ok?' · <span class="chip-definir" style="background:#E6F4EA;color:#1E6B34;border-color:#A8D5B5;">✅ Listo para archivar</span>':''}${p.estadoAlta==="Por confirmar"?' <span class="chip-definir">⏳ Por confirmar</span>':''}</div>
       </div>
       <div class="kpis-proyecto">
         ${renderKpisProyecto(p)}
@@ -3754,6 +3801,7 @@ function dealsWonPendientes(incluirAnteriores){
 
 function actualizarBotonAltaWon(){
   actualizarBotonAltas();
+  actualizarBotonPorConfirmar();
   const btn = document.getElementById("btnAltaWon");
   if(!btn) return;
   const visible = oportunidadesLeidas && (ALTA_CIRCUITO_NUEVO ? tieneRol("gerencia") : tieneRol("pm","gerencia"));
@@ -3982,6 +4030,96 @@ async function confirmarRechazoAlta(){
 }
 
 document.getElementById("btnAltas").addEventListener("click", abrirAltas);
+
+// ---- Bandeja "Proyectos por confirmar" (brief 08 §3, paso 5) ----
+// El flujo "Alta – Proyecto" crea el proyecto con EstadoAlta = Por confirmar (sin PM ni hitos). El PM (o Gerencia)
+// revisa el nombre, asigna PM y fecha de inicio y confirma: EstadoAlta = Confirmado + ConfirmadoPor / FechaConfirmacion.
+// Vacío = Confirmado (proyectos anteriores al circuito). "PM asignado" es Persona: se escribe
+// PM_x0020_asignadoLookupId con el Id del usuario en la lista de usuarios del sitio (usuariosSitio).
+let miembrosERPPM = null; // mails del grupo ERP-PM si se pueden leer (GroupMember.Read.All); si no, null
+let miembrosERPPMLeido = false;
+function proyectosPorConfirmar(){ return proyectos.filter(p=>p.estadoAlta==="Por confirmar"); }
+
+function actualizarBotonPorConfirmar(){
+  const btn = document.getElementById("btnPorConfirmar");
+  if(!btn) return;
+  const n = proyectosPorConfirmar().length;
+  btn.style.display = n && tieneRol("pm","gerencia") ? "block" : "none";
+  btn.textContent = `✅ Proyectos por confirmar (${n})`;
+  btn.style.fontWeight = n ? "700" : "";
+}
+
+async function cargarMiembrosERPPM(){
+  if(miembrosERPPMLeido) return;
+  miembrosERPPMLeido = true;
+  try{
+    const g = await graphFetch("https://graph.microsoft.com/v1.0/groups?$filter=displayName eq 'ERP-PM'&$select=id", { scopes: ROLE_SCOPES });
+    const id = g.value && g.value[0] && g.value[0].id;
+    if(!id) return;
+    const m = await graphFetch(`https://graph.microsoft.com/v1.0/groups/${id}/members?$select=mail,userPrincipalName&$top=999`, { scopes: ROLE_SCOPES });
+    miembrosERPPM = (m.value || []).map(u => (u.mail || u.userPrincipalName || "").toLowerCase()).filter(Boolean);
+  } catch(e){ console.warn("No se pudieron leer los miembros de ERP-PM (se listan todos los usuarios):", e.message); }
+}
+
+async function abrirPorConfirmar(pid){
+  await cargarMiembrosERPPM();
+  const lista = proyectosPorConfirmar();
+  const sel = document.getElementById("pcProyecto");
+  sel.innerHTML = lista.map(p=>`<option value="${escapeHtml(p.id)}">${escapeHtml(p.id)} · ${escapeHtml(p.nombre)}</option>`).join("");
+  if(pid) sel.value = pid;
+  const hay = lista.length > 0;
+  document.getElementById("pcForm").style.display = hay ? "" : "none";
+  document.getElementById("pcVacio").style.display = hay ? "none" : "";
+  document.getElementById("btnConfirmarProyecto").disabled = !hay;
+  if(hay) prellenarPorConfirmar();
+  abrirModal("overlayPorConfirmar");
+}
+
+function prellenarPorConfirmar(){
+  const p = proyectos.find(x=>x.id===document.getElementById("pcProyecto").value);
+  if(!p) return;
+  const e = escapeHtml;
+  const alta = altasProyecto.filter(a=>a.numero===p.id && a.estado==="Autorizada").sort((a,b)=>b.intento-a.intento)[0];
+  const cans = linkSeguro(p.linkCANS);
+  document.getElementById("pcResumen").innerHTML =
+    `Cliente: <b>${e(p.cliente||"—")}</b> · País: ${e(p.pais||"—")} · Filial: ${e(p.filial||"—")} · Vendedor: ${e(p.vendedor||"—")}<br>` +
+    (alta ? `Alta autorizada por ${e(alta.autorizadoPor||"—")}${alta.fechaAutorizacion ? ` el ${e(fmt(alta.fechaAutorizacion.slice(0,10)))}` : ""} · ` : "") +
+    (cans ? `<a href="${e(cans)}" target="_blank" rel="noopener">Ver CANS</a>` : "Sin link al CANS");
+  document.getElementById("pcNombre").value = p.nombre;
+  const opt = u => `<option value="${u.id}" ${u.id===p.pmId?"selected":""}>${e(u.nombre)} (${e(u.email)})</option>`;
+  const pms = miembrosERPPM ? usuariosSitio.filter(u=>miembrosERPPM.includes(u.email)) : [];
+  const otros = usuariosSitio.filter(u=>!pms.includes(u));
+  document.getElementById("pcPM").innerHTML = `<option value="">Elegí el PM…</option>` +
+    (pms.length ? `<optgroup label="Grupo ERP-PM">${pms.map(opt).join("")}</optgroup><optgroup label="Otros">${otros.map(opt).join("")}</optgroup>` : otros.map(opt).join(""));
+  document.getElementById("pcInicio").value = p.fechaInicioEstimada || "";
+}
+
+async function confirmarProyecto(){
+  const p = proyectos.find(x=>x.id===document.getElementById("pcProyecto").value);
+  if(!p || !tieneRol("pm","gerencia")) return;
+  const nombre = nv("pcNombre"), pmId = Number(document.getElementById("pcPM").value) || null, inicio = nv("pcInicio");
+  if(!nombre){ mostrarToast("⚠ El nombre no puede quedar vacío"); return; }
+  if(!pmId){ mostrarToast("⚠ Elegí el PM"); return; }
+  const u = usuariosSitio.find(x=>x.id===pmId);
+  const btn = document.getElementById("btnConfirmarProyecto"); btn.disabled = true;
+  try{
+    const campos = { Title: nombre.slice(0,255), PM_x0020_asignadoLookupId: String(pmId), EstadoAlta: "Confirmado",
+                     ConfirmadoPor: ccQuien() || "ERP", FechaConfirmacion: new Date().toISOString() };
+    if(inicio) campos.Fecha_x0020_inicio_x0020_estimad = inicio;
+    await actualizarItem("Proyectos_ERP", p._spId, campos);
+    Object.assign(p, { nombre, pm: u ? u.nombre : "", pmId, estadoAlta: "Confirmado", confirmadoPor: campos.ConfirmadoPor,
+                       fechaConfirmacion: campos.FechaConfirmacion, fechaInicioEstimada: inicio || p.fechaInicioEstimada });
+    mostrarToast(`✓ Proyecto confirmado: ${nombre}. Faltan los hitos.`);
+    refrescarTodoTrasEditar();
+    actualizarBotonPorConfirmar();
+    if(proyectosPorConfirmar().length) abrirPorConfirmar(); else cerrarModal("overlayPorConfirmar");
+  } catch(e){
+    console.error(e); mostrarToast("⚠ No se pudo guardar en SharePoint — revisá la consola");
+  } finally { btn.disabled = false; }
+}
+
+document.getElementById("btnPorConfirmar").addEventListener("click", ()=>abrirPorConfirmar());
+document.getElementById("pcProyecto").addEventListener("change", prellenarPorConfirmar);
 document.getElementById("btnAltaWon").addEventListener("click", abrirAltaWon);
 document.getElementById("awDeal").addEventListener("change", prellenarAltaWon);
 document.getElementById("awAnteriores").addEventListener("change", poblarDealsAltaWon);
