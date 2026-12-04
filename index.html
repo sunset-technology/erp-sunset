@@ -296,7 +296,7 @@
     <!-- Filtros: Financiero -->
     <div id="panelFiltrosFin">
       <label>Buscar</label>
-      <input type="text" id="fFinBuscar" placeholder="Proyecto o cliente..." />
+      <input type="text" id="fFinBuscar" placeholder="Proyecto, cliente o número de deal..." />
 
       <label>Cliente</label>
       <select id="fFinCliente"><option value="">Todos</option></select>
@@ -1682,13 +1682,17 @@ function poblarSelectsFin(){
   selF.innerHTML = '<option value="">Todas</option>' + filiales.map(f=>`<option value="${escapeHtml(f)}">${escapeHtml(f)}</option>`).join("");
 }
 
+// Nombre para mostrar: "<NumeroDeal> · <nombre>" (el número es ID Proyecto; los proyectos viejos sin ID —P-<n>— van sin prefijo).
+// El nombre guardado (Title) no cambia: se usa como clave en órdenes de compra y en los documentos al cliente.
+function etiquetaProyecto(p){ return p.id && !String(p.id).startsWith("P-") ? `${p.id} · ${p.nombre}` : p.nombre; }
+
 function pasaFiltrosProyecto(p){
   if(filtrosFin.cliente && p.cliente !== filtrosFin.cliente) return false;
   if(filtrosFin.pm && p.pm !== filtrosFin.pm) return false;
   if(filtrosFin.filial && p.filial !== filtrosFin.filial) return false;
   if(filtrosFin.texto){
     const t = filtrosFin.texto.toLowerCase();
-    if(!p.nombre.toLowerCase().includes(t) && !p.cliente.toLowerCase().includes(t)) return false;
+    if(!p.nombre.toLowerCase().includes(t) && !p.cliente.toLowerCase().includes(t) && !String(p.id).toLowerCase().includes(t)) return false;
   }
   if(filtrosFin.alerta){
     if(!p.hitos.some(h => facturaSinAviso(h))) return false;
@@ -1779,7 +1783,7 @@ function renderProyecto(p){
   <div class="proyecto" id="proy-${p.id}">
     <div class="proyecto-head" onclick="abrirProyecto('${p.id}')">
       <div class="proyecto-titulo">
-        <div class="nombre">${escapeHtml(p.nombre)}</div>
+        <div class="nombre">${escapeHtml(etiquetaProyecto(p))}</div>
         <div class="meta">${escapeHtml(p.cliente)} · PM: ${escapeHtml(p.pm)} · ${p.hitos.length} hito(s)${p.filial?` · Filial: ${escapeHtml(p.filial)}`:''}${estadoCierreProyecto(p).ok?' · <span class="chip-definir" style="background:#E6F4EA;color:#1E6B34;border-color:#A8D5B5;">✅ Listo para archivar</span>':''}${p.estadoAlta==="Por confirmar"?' <span class="chip-definir">⏳ Por confirmar</span>':''}</div>
       </div>
       <div class="kpis-proyecto">
@@ -1857,7 +1861,7 @@ function abrirProyecto(id){
 function refrescarModalProyecto(){
   if(!proyectoModalId) return;
   const p = proyectos.find(x=>x.id===proyectoModalId);
-  document.getElementById("proyModalNombre").textContent = p.nombre;
+  document.getElementById("proyModalNombre").textContent = etiquetaProyecto(p);
   document.getElementById("proyModalMeta").textContent = `${p.cliente} · PM: ${p.pm} · ${p.hitos.length} hito(s)${p.filial?` · Filial: ${p.filial}`:''}`;
   document.getElementById("proyModalKpis").innerHTML = renderKpisProyecto(p);
   document.getElementById("proyModalTablaWrap").innerHTML = renderTablaHitos(p);
@@ -2209,7 +2213,7 @@ function renderFacturacionClientes(){
   cont.innerHTML = proyectosConHitos.map(p=>`
     <div class="seccion-proyecto-fact">
       <div class="seccion-proyecto-fact-head">
-        <span class="nombre">${escapeHtml(p.nombre)}</span>
+        <span class="nombre">${escapeHtml(etiquetaProyecto(p))}</span>
         <span class="meta">${escapeHtml(p.cliente)} · PM: ${escapeHtml(p.pm)}${p.filial?` · Filial: ${escapeHtml(p.filial)}`:` · <span style="color:#ffb454;">⚠ sin filial</span>`}</span>
         <button class="btn-mini" onclick="abrirEditarCliente('${p.id}')" title="Editar cliente y datos fiscales de este proyecto">✏️ Cliente</button>
       </div>
@@ -4371,7 +4375,7 @@ function renderListaArchivo(){
     <thead><tr><th>Proyecto</th><th>Cliente</th><th>Filial</th><th>PM</th><th>Inicio</th><th>Archivado</th><th style="text-align:right;">Facturado</th><th style="text-align:right;">Costos</th><th style="text-align:right;">Margen</th><th style="text-align:right;">Margen %</th></tr></thead>
     <tbody>
     ${filas.map(({p,r})=>`<tr style="cursor:pointer;" onclick="abrirFichaArchivo('${escapeHtml(p.id)}')">
-      <td class="col-desc"><strong>${escapeHtml(p.nombre)}</strong></td>
+      <td class="col-desc"><strong>${escapeHtml(etiquetaProyecto(p))}</strong></td>
       <td>${escapeHtml(p.cliente)}</td><td>${escapeHtml(p.filial)}</td><td>${escapeHtml(p.pm)||"—"}</td>
       <td>${fmt(p.fechaInicioReal||p.fechaInicioEstimada)}</td><td>${fmt(p.fechaArchivo)}</td>
       <td style="text-align:right;">${usdA(r.facturado)}</td>
@@ -4432,7 +4436,7 @@ function imprimirFichaArchivo(){
   const ords = ordenesDeArchivado(p);
   w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(p.nombre)} — Ficha de cierre</title>
   <style>body{font-family:Segoe UI,Arial,sans-serif;font-size:12px;color:#222;margin:24px}h1{font-size:18px;margin:0}table{width:100%;border-collapse:collapse;margin-top:6px}th,td{border-bottom:1px solid #ddd;padding:4px 6px;text-align:left}th{font-size:10px;text-transform:uppercase;color:#666}h4{margin:18px 0 4px}.kpis-proyecto{display:flex;gap:24px;margin:12px 0}.kpi-mini .valor{font-size:16px;font-weight:700}.kpi-mini .label{font-size:10px;color:#666}.motivo-chip{font-size:10px;color:#666}</style></head><body>
-  <h1>${escapeHtml(p.nombre)}</h1><div>${escapeHtml(document.getElementById("fichaArchMeta").textContent)}</div>
+  <h1>${escapeHtml(etiquetaProyecto(p))}</h1><div>${escapeHtml(document.getElementById("fichaArchMeta").textContent)}</div>
   ${htmlFichaArchivo(p, ords, resumenFinancieroProyecto(p, ords), diffDias(p.fechaInicioReal||p.fechaInicioEstimada, p.fechaArchivo))}
   <script>window.onload=function(){window.print();}<\/script></body></html>`);
   w.document.close();
