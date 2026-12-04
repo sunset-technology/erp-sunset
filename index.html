@@ -315,8 +315,6 @@
       <button class="btn-limpiar" id="btnLimpiarFin">Limpiar filtros</button>
       <!-- Visible para PM / Gerencia (editan Proyectos_ERP) y solo si se pudo leer Oportunidades_Preventas -->
       <button class="btn-limpiar" id="btnAltaWon" style="display:none;">➕ Alta desde Won</button>
-      <!-- Visible si se pudo leer Altas_Proyecto; autorizan Administración / Gerencia -->
-      <button class="btn-limpiar" id="btnAltas" style="display:none;">📥 Altas a autorizar</button>
     </div>
 
     <!-- Filtros: Dotación -->
@@ -344,6 +342,8 @@
 
     <!-- Filtros: Facturación (Clientes y Proveedores) -->
     <div id="panelFiltrosFact" style="display:none;">
+      <!-- Visible si se pudo leer Altas_Proyecto; autorizan Administración / Gerencia (Administración entra por Facturación) -->
+      <button class="btn-limpiar" id="btnAltas" style="display:none;margin:0 0 12px;">📥 Altas a autorizar</button>
       <label>Filial</label>
       <select id="fFactFilial"><option value="">Todas</option></select>
 
@@ -1289,6 +1289,7 @@ async function cargarDatosERP(){
       cliente: c.Cliente || "", clienteFinal: c.ClienteFinal || "", pais: c["Pa_x00ed_s"] || "",
       sucursal: c.SucursalSunsetresponsable || "", vendedor: c["Vendedor_x002f_Responsablecomerc"] || "",
       linkCANS: c.LinkCANSTexto || (linkViejo && linkViejo.Url) || "",
+      altaEstado: c.AltaEstado || "",
     });
   });
   itemsPipeline.forEach(it=>{
@@ -3733,6 +3734,10 @@ async function guardarEditarOrden(){
 // Los proyectos cargados antes del botón no tienen ID Proyecto: por eso, por defecto, solo se listan
 // los ganados desde ALTA_WON_DESDE; los anteriores se ven tildando "Incluir ganados antes…".
 const ALTA_WON_DESDE = "2026-11-01";
+// Circuito nuevo de alta (CRM "Solicitar alta" → Administración autoriza → flujo crea el proyecto). Pasarlo a true
+// el día que se active en el CRM (ALTA_SOLICITUD_ACTIVA) y en los flujos (modoPrueba = false): desde entonces
+// "Alta desde Won" queda solo para Gerencia, como excepción (decisión de Patricio, 4 dic 2026).
+const ALTA_CIRCUITO_NUEVO = false;
 const FILIAL_POR_PAIS = { "argentina":"Argentina", "peru":"EEUU" }; // el resto (Venezuela, Colombia, CENAM…) → España
 function normTxt(s){ return String(s||"").normalize("NFD").replace(/[̀-ͯ]/g,"").toLowerCase().trim(); }
 function tituloCase(s){ return String(s||"").toLowerCase().replace(/(^|[\s\-\/(])(\p{L})/gu, (m,a,b)=>a+b.toUpperCase()); }
@@ -3741,6 +3746,8 @@ function dealsWonPendientes(incluirAnteriores){
   const ids = new Set([...proyectos, ...proyectosArchivo].map(p=>normTxt(p.id)));
   return dealsWon
     .filter(d => d.numero && !ids.has(normTxt(d.numero)))
+    // Los que ya pidieron el alta desde el CRM van por "Alta – Solicitud" / "Alta – Proyecto" (autoriza Administración)
+    .filter(d => !d.altaEstado)
     .filter(d => incluirAnteriores || (d.fecha || "") >= ALTA_WON_DESDE)
     .sort((a,b)=> (b.fecha||"").localeCompare(a.fecha||"") || b.numero.localeCompare(a.numero));
 }
@@ -3749,7 +3756,7 @@ function actualizarBotonAltaWon(){
   actualizarBotonAltas();
   const btn = document.getElementById("btnAltaWon");
   if(!btn) return;
-  const visible = oportunidadesLeidas && tieneRol("pm","gerencia");
+  const visible = oportunidadesLeidas && (ALTA_CIRCUITO_NUEVO ? tieneRol("gerencia") : tieneRol("pm","gerencia"));
   btn.style.display = visible ? "block" : "none";
   if(!visible) return;
   const n = dealsWonPendientes(false).length;
