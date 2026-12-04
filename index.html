@@ -315,6 +315,8 @@
       <button class="btn-limpiar" id="btnLimpiarFin">Limpiar filtros</button>
       <!-- Visible para PM / Gerencia (editan Proyectos_ERP) y solo si se pudo leer Oportunidades_Preventas -->
       <button class="btn-limpiar" id="btnAltaWon" style="display:none;">➕ Alta desde Won</button>
+      <!-- Visible si se pudo leer Altas_Proyecto; autorizan Administración / Gerencia -->
+      <button class="btn-limpiar" id="btnAltas" style="display:none;">📥 Altas a autorizar</button>
     </div>
 
     <!-- Filtros: Dotación -->
@@ -756,6 +758,36 @@
   </div>
 </div>
 
+<div class="overlay" id="overlayAltas">
+  <div class="modal modal-grande" style="width:860px;">
+    <div class="modal-header">
+      <div>
+        <h3>Altas de proyecto a autorizar</h3>
+        <div class="desc">Pedidos de alta de los comerciales (botón "Solicitar alta" del CRM). La documentación ya está copiada y congelada en el sitio de Administración. Al autorizar, el flujo crea el proyecto en el ERP; al rechazar, el comercial recibe el motivo.</div>
+      </div>
+      <button class="modal-close" onclick="cerrarModal('overlayAltas')" aria-label="Cerrar">✕</button>
+    </div>
+    <div style="display:flex;gap:8px;margin:14px 0 10px;">
+      <button class="btn-mini" id="altasVerPendientes" onclick="verAltas('pendientes')">Para autorizar</button>
+      <button class="btn-mini" id="altasVerHistorial" onclick="verAltas('historial')">Historial</button>
+    </div>
+    <div id="altasLista"></div>
+  </div>
+</div>
+
+<div class="overlay" id="overlayRechazarAlta">
+  <div class="modal modal-editar">
+    <h3>Rechazar alta</h3>
+    <div class="desc" id="raMeta"></div>
+    <div class="campo"><label>Motivo (le llega al comercial)</label>
+      <textarea id="raMotivo" placeholder="Ej.: la PO no corresponde a este proceso; falta el pliego (no fue compra directa)…"></textarea></div>
+    <div class="modal-actions">
+      <button class="btn btn-secundario" onclick="cerrarModal('overlayRechazarAlta')">Cancelar</button>
+      <button class="btn btn-primario" id="btnConfirmarRechazo" onclick="confirmarRechazoAlta()" style="background:var(--danger);">Rechazar</button>
+    </div>
+  </div>
+</div>
+
 <div class="overlay" id="overlayEditarCliente">
   <div class="modal modal-editar">
     <h3>Cliente del proyecto</h3>
@@ -1055,13 +1087,16 @@ const ventasGanadas = [];
 // Deals Won del CRM con los datos para dar de alta el proyecto (botón "Alta desde Won").
 const dealsWon = [];
 let oportunidadesLeidas = false;
+// Pedidos de alta (lista Altas_Proyecto en VENTAS). altasLeidas = el usuario puede leer la lista.
+const altasProyecto = [];
+let altasLeidas = false;
 async function cargarDatosERP(){
   // Listas secundarias: cada una tiene permisos propios en SharePoint y no todos los roles las ven
   // (ej. Oportunidades_Preventas es del CRM). Si el usuario no tiene acceso, se toman como vacías
   // en vez de cortar la carga de todo el ERP.
   // Las 9 listas van en un solo $batch (antes: 27 llamadas; con Graph lento la carga tardaba más de un minuto).
   const OBLIGATORIAS = ["Proyectos_ERP", "Hitos_Facturacion", "Hitos_Pago_Proveedores", "Proveedores"];
-  const OPCIONALES = ["Ingenieros", "Historial_Replanificacion", "Asignaciones_Proyecto", "Reservas_Pipeline", "Oportunidades_Preventas"];
+  const OPCIONALES = ["Ingenieros", "Historial_Replanificacion", "Asignaciones_Proyecto", "Reservas_Pipeline", "Oportunidades_Preventas", "Altas_Proyecto"];
   const NOMBRES = [...OBLIGATORIAS, ...OPCIONALES];
   const siteId = await resolverSiteId();
   await resolverListasVentas();
@@ -1071,7 +1106,7 @@ async function cargarDatosERP(){
   conId.forEach((n, i) => { itemsDe[n] = resultados[i]; });
   const [
     itemsProyectos, itemsHitosFact, itemsHitosProv, itemsProveedores,
-    itemsIngenieros, itemsHistorial, itemsAsignaciones, itemsPipeline, itemsOportunidades,
+    itemsIngenieros, itemsHistorial, itemsAsignaciones, itemsPipeline, itemsOportunidades, itemsAltas,
   ] = NOMBRES.map(n => {
     const r = itemsDe[n] || { error: new Error(`No se encontró la lista '${n}' en el sitio VENTAS.`) };
     if(!r.error) return r.value;
@@ -1082,6 +1117,24 @@ async function cargarDatosERP(){
 
   const camposDe = it => it.fields || {};
   const num = v => (v==null || v==="") ? null : Number(v); // Graph devuelve los IDs de lookup como texto
+
+  // --- Altas de proyecto (bandeja comercial → Administración; brief 08 §3) ---
+  altasLeidas = !!(itemsDe["Altas_Proyecto"] && !itemsDe["Altas_Proyecto"].error);
+  altasProyecto.length = 0;
+  itemsAltas.forEach(it=>{
+    const c = camposDe(it);
+    const json = s => { try { return s ? JSON.parse(s) : null; } catch(e){ return null; } };
+    altasProyecto.push({
+      spId: Number(it.id), titulo: c.Title || "", numero: c.NumeroDeal || "", intento: c.Intento ?? 1,
+      estado: c.Estado || "", fechaSolicitud: c.FechaSolicitud || it.createdDateTime || "",
+      cliente: c.Cliente || "", clienteFinal: c.ClienteFinal || "", pais: c.Pais || "", sucursal: c.Sucursal || "",
+      mailAdmin: c.MailAdministracion || "", vendedor: c.Vendedor || "", vendedorEmail: c.VendedorEmail || "",
+      monto: c.MontoUSD == null ? null : Number(c.MontoUSD),
+      proveedores: json(c.Proveedores), declaraciones: json(c.Declaraciones) || {}, checklist: json(c.Checklist) || {},
+      linkVentas: c.LinkCarpetaVentas || "", linkAdmin: c.LinkCarpetaAdmin || "",
+      motivoRechazo: c.MotivoRechazo || "", autorizadoPor: c.AutorizadoPor || "", fechaAutorizacion: c.FechaAutorizacion || "",
+    });
+  });
   const soloFecha = v => (v ? String(v).slice(0,10) : null);
 
   // --- Proveedores ---
@@ -3693,6 +3746,7 @@ function dealsWonPendientes(incluirAnteriores){
 }
 
 function actualizarBotonAltaWon(){
+  actualizarBotonAltas();
   const btn = document.getElementById("btnAltaWon");
   if(!btn) return;
   const visible = oportunidadesLeidas && tieneRol("pm","gerencia");
@@ -3778,6 +3832,149 @@ async function crearProyectoDesdeWon(){
   } finally { btn.disabled = false; }
 }
 
+// ---- Bandeja "Altas a autorizar" (brief 08 §3, paso 3 del reemplazo del alta por mail) ----
+// El flujo "Alta – Solicitud" deja una fila Estado = Solicitada en Altas_Proyecto y copia GANADO al sitio
+// de Administración. Acá Administración (o Gerencia) autoriza o rechaza: solo se escribe Estado,
+// AutorizadoPor, FechaAutorizacion y MotivoRechazo. El flujo "Alta – Proyecto" toma el cambio: crea el
+// proyecto (o vincula el que ya exista con ese ID) y avisa al comercial.
+let altasVista = "pendientes";
+let altaRechazando = null;
+const SP_HOST = "https://sunsettechnology567.sharepoint.com/";
+function linkSeguro(u){ return typeof u === "string" && u.startsWith(SP_HOST) ? u : ""; }
+function puedeAutorizarAltas(){ return tieneRol("administracion","gerencia"); }
+function altasPendientes(){
+  return altasProyecto.filter(a=>a.estado==="Solicitada").sort((a,b)=>(a.fechaSolicitud||"").localeCompare(b.fechaSolicitud||""));
+}
+
+function actualizarBotonAltas(){
+  const btn = document.getElementById("btnAltas");
+  if(!btn) return;
+  btn.style.display = altasLeidas ? "block" : "none";
+  const n = altasPendientes().length;
+  btn.textContent = n ? `📥 Altas a autorizar (${n})` : "📥 Altas a autorizar";
+  btn.style.fontWeight = n ? "700" : "";
+}
+
+function abrirAltas(){ verAltas(altasPendientes().length ? "pendientes" : "historial"); abrirModal("overlayAltas"); }
+
+function verAltas(vista){
+  altasVista = vista;
+  document.getElementById("altasVerPendientes").textContent = `Para autorizar (${altasPendientes().length})`;
+  document.getElementById("altasVerPendientes").style.fontWeight = vista==="pendientes" ? "700" : "";
+  document.getElementById("altasVerHistorial").style.fontWeight = vista==="historial" ? "700" : "";
+  const lista = vista==="pendientes" ? altasPendientes()
+    : altasProyecto.filter(a=>a.estado!=="Solicitada").sort((a,b)=>(b.fechaAutorizacion||b.fechaSolicitud||"").localeCompare(a.fechaAutorizacion||a.fechaSolicitud||""));
+  const cont = document.getElementById("altasLista");
+  if(!lista.length){
+    cont.innerHTML = `<div class="empty-state" style="padding:30px;">${vista==="pendientes" ? "No hay altas esperando autorización." : "Todavía no hay altas autorizadas ni rechazadas."}</div>`;
+    return;
+  }
+  cont.innerHTML = lista.map(tarjetaAlta).join("");
+}
+
+function tarjetaAlta(a){
+  const e = escapeHtml;
+  const fechaHora = s => s ? new Date(s).toLocaleString("es-AR",{day:"2-digit",month:"2-digit",year:"numeric",hour:"2-digit",minute:"2-digit"}) : "—";
+  const d = a.declaraciones || {}, ck = a.checklist || {};
+  const decl = [];
+  if(d.sinPliego) decl.push("Sin pliego (compra directa)");
+  if(d.sinPresupuestoTerceros) decl.push(`Sin presupuesto de terceros: ${d.motivoSinPresupuesto || "sin motivo"}${d.detalleSinPresupuesto ? ` — ${d.detalleSinPresupuesto}` : ""}`);
+  const items = [["cans","CANS adjudicado"],["oferta","Oferta presentada"],["po","PO"],["pliego","Pliego"],["prd","PRD final"],["terceros","Presupuesto de terceros"]];
+  const chips = items.map(([k,nombre])=>{
+    const declarado = (k==="pliego" && d.sinPliego) || (k==="terceros" && d.sinPresupuestoTerceros);
+    const ok = ck[k] === true;
+    const [bg,fg,ic] = ok ? ["#E6F4EA","#1e6b34","✔"] : declarado ? ["#FFF3D6","#8a5a00","⚠"] : ["#FDE8E6","#a3261b","✘"];
+    return `<span style="display:inline-block;background:${bg};color:${fg};border-radius:10px;padding:2px 9px;font-size:11.5px;margin:0 4px 4px 0;">${ic} ${e(nombre)}${declarado && !ok ? " (declarado)" : ""}</span>`;
+  }).join("");
+  const prov = Array.isArray(a.proveedores) && a.proveedores.length
+    ? `<div style="font-size:12px;margin-top:6px;"><b>Proveedores del CANS:</b> ${a.proveedores.map(p=>`${e(p.proveedor||p.nombre||"")} ${p.montoUSD!=null ? usdA(Number(p.montoUSD)) : ""}`).join(" · ")}</div>` : "";
+  const lAdmin = linkSeguro(a.linkAdmin), lVentas = linkSeguro(a.linkVentas);
+  const estadoTxt = {
+    "Solicitada": `<span style="color:var(--warn);font-weight:700;">⏳ Esperando autorización</span>`,
+    "Autorizada": `<span style="color:#1e6b34;font-weight:700;">✔ Autorizada</span> por ${e(a.autorizadoPor||"—")} el ${e(fechaHora(a.fechaAutorizacion))}`,
+    "Rechazada": `<span style="color:var(--danger);font-weight:700;">✖ Rechazada</span> por ${e(a.autorizadoPor||"—")} el ${e(fechaHora(a.fechaAutorizacion))}`,
+  }[a.estado] || e(a.estado);
+  const acciones = a.estado==="Solicitada" && puedeAutorizarAltas()
+    ? `<div class="modal-actions" style="margin-top:10px;">
+         <button class="btn btn-secundario" onclick="abrirRechazoAlta(${a.spId})" style="color:var(--danger);">✖ Rechazar</button>
+         <button class="btn btn-primario" onclick="autorizarAlta(${a.spId}, this)">✔ Autorizar alta</button></div>`
+    : (a.estado==="Solicitada" ? `<div style="font-size:11.5px;color:var(--gris);margin-top:8px;">Autorizan Administración o Gerencia.</div>` : "");
+  return `<div style="border:1px solid var(--gris-claro);border-radius:10px;padding:14px 16px;margin-bottom:12px;">
+    <div style="display:flex;justify-content:space-between;gap:12px;align-items:baseline;">
+      <div style="font-weight:700;font-size:14px;">${e(a.titulo || a.numero)}${a.intento > 1 ? ` <span class="chip-definir">intento ${e(a.intento)}</span>` : ""}</div>
+      <div style="font-size:11.5px;color:var(--gris);white-space:nowrap;">Pedido el ${e(fechaHora(a.fechaSolicitud))}</div>
+    </div>
+    <div style="font-size:12.5px;margin:6px 0 8px;line-height:1.6;">
+      Comercial: <b>${e(a.vendedor || a.vendedorEmail || "—")}</b> · Monto del deal: <b>${usdA(a.monto)}</b><br>
+      Cliente: ${e(a.cliente||"—")}${a.clienteFinal ? ` · cliente final: ${e(a.clienteFinal)}` : ""} · País: ${e(a.pais||"—")} · Sucursal: ${e(a.sucursal||"—")}
+    </div>
+    <div>${chips}</div>
+    ${decl.length ? `<div style="background:#FFF3D6;border:1px solid #F0C36D;border-radius:8px;padding:7px 10px;font-size:12px;margin-top:4px;"><b>⚠ Declaró el comercial:</b> ${decl.map(e).join("; ")}. Verificá que corresponda; si no, rechazá con el motivo.</div>` : ""}
+    ${prov}
+    <div style="font-size:12.5px;margin-top:8px;">
+      ${lAdmin ? `<a href="${e(lAdmin)}" target="_blank" rel="noopener">📁 Documentación (sitio de Administración)</a>` : "Sin link a la carpeta de Administración"}
+      ${lVentas ? ` · <a href="${e(lVentas)}" target="_blank" rel="noopener" title="Puede no abrir si no tenés acceso a la carpeta del comercial">carpeta del comercial</a>` : ""}
+    </div>
+    <div style="font-size:12.5px;margin-top:8px;">${estadoTxt}</div>
+    ${a.estado==="Rechazada" && a.motivoRechazo ? `<div style="font-size:12px;margin-top:4px;white-space:pre-wrap;"><b>Motivo:</b> ${e(a.motivoRechazo)}</div>` : ""}
+    ${acciones}
+  </div>`;
+}
+
+// Antes de escribir, relee la fila: si otro ya la resolvió, no se pisa.
+async function resolverAlta(a, estado, motivo){
+  const siteId = await resolverSiteId();
+  const listId = await resolverListaId("Altas_Proyecto");
+  const actual = await graphFetch(`https://graph.microsoft.com/v1.0/sites/${siteId}/lists/${listId}/items/${a.spId}/fields?$select=Estado,AutorizadoPor`);
+  if(actual.Estado !== "Solicitada"){
+    a.estado = actual.Estado || a.estado; a.autorizadoPor = actual.AutorizadoPor || a.autorizadoPor;
+    throw new Error(`Esta alta ya está en "${actual.Estado}"${actual.AutorizadoPor ? ` (${actual.AutorizadoPor})` : ""}. Recargá el ERP.`);
+  }
+  const campos = { Estado: estado, AutorizadoPor: ccQuien() || "ERP", FechaAutorizacion: new Date().toISOString(), MotivoRechazo: motivo || "" };
+  await actualizarItem("Altas_Proyecto", a.spId, campos);
+  Object.assign(a, { estado, autorizadoPor: campos.AutorizadoPor, fechaAutorizacion: campos.FechaAutorizacion, motivoRechazo: campos.MotivoRechazo });
+}
+
+async function autorizarAlta(spId, btn){
+  const a = altasProyecto.find(x=>x.spId===spId);
+  if(!a || !puedeAutorizarAltas()) return;
+  const decl = [a.declaraciones?.sinPliego && "sin pliego", a.declaraciones?.sinPresupuestoTerceros && "sin presupuesto de terceros"].filter(Boolean);
+  if(!confirm(`¿Autorizar el alta de ${a.titulo || a.numero}?\n\nRevisaste la documentación de la carpeta de Administración` +
+    (decl.length ? ` y las declaraciones del comercial (${decl.join(", ")})` : "") + ". El flujo crea el proyecto en el ERP y le avisa al comercial.")) return;
+  btn.disabled = true;
+  try{
+    await resolverAlta(a, "Autorizada", "");
+    mostrarToast(`✓ Alta autorizada: ${a.numero}. El proyecto aparece en el ERP en unos minutos.`);
+  } catch(e){
+    console.error(e); mostrarToast("⚠ " + (e.message.startsWith("Esta alta") ? e.message : "No se pudo guardar en SharePoint — revisá la consola"));
+  } finally { btn.disabled = false; verAltas(altasVista); actualizarBotonAltas(); }
+}
+
+function abrirRechazoAlta(spId){
+  const a = altasProyecto.find(x=>x.spId===spId);
+  if(!a || !puedeAutorizarAltas()) return;
+  altaRechazando = a;
+  document.getElementById("raMeta").textContent = `${a.titulo || a.numero} · comercial: ${a.vendedor || a.vendedorEmail || "—"}`;
+  document.getElementById("raMotivo").value = "";
+  abrirModal("overlayRechazarAlta");
+}
+
+async function confirmarRechazoAlta(){
+  const a = altaRechazando;
+  const motivo = nv("raMotivo");
+  if(!a) return;
+  if(motivo.length < 5){ mostrarToast("⚠ Escribí el motivo: le llega al comercial"); return; }
+  const btn = document.getElementById("btnConfirmarRechazo"); btn.disabled = true;
+  try{
+    await resolverAlta(a, "Rechazada", motivo);
+    cerrarModal("overlayRechazarAlta");
+    mostrarToast(`✓ Alta rechazada: ${a.numero}. Se le avisa al comercial.`);
+  } catch(e){
+    console.error(e); mostrarToast("⚠ " + (e.message.startsWith("Esta alta") ? e.message : "No se pudo guardar en SharePoint — revisá la consola"));
+  } finally { btn.disabled = false; verAltas(altasVista); actualizarBotonAltas(); }
+}
+
+document.getElementById("btnAltas").addEventListener("click", abrirAltas);
 document.getElementById("btnAltaWon").addEventListener("click", abrirAltaWon);
 document.getElementById("awDeal").addEventListener("change", prellenarAltaWon);
 document.getElementById("awAnteriores").addEventListener("change", poblarDealsAltaWon);
