@@ -3788,7 +3788,7 @@ const ALTA_WON_DESDE = "2026-11-01";
 // Circuito nuevo de alta (CRM "Solicitar alta" → Administración autoriza → flujo crea el proyecto). Pasarlo a true
 // el día que se active en el CRM (ALTA_SOLICITUD_ACTIVA) y en los flujos (modoPrueba = false): desde entonces
 // "Alta desde Won" queda solo para Gerencia, como excepción (decisión de Patricio, 4 dic 2026).
-const ALTA_CIRCUITO_NUEVO = false;
+const ALTA_CIRCUITO_NUEVO = true; // activo desde el 4 dic 2026
 const FILIAL_POR_PAIS = { "argentina":"Argentina", "peru":"EEUU" }; // el resto (Venezuela, Colombia, CENAM…) → España
 function normTxt(s){ return String(s||"").normalize("NFD").replace(/[̀-ͯ]/g,"").toLowerCase().trim(); }
 function tituloCase(s){ return String(s||"").toLowerCase().replace(/(^|[\s\-\/(])(\p{L})/gu, (m,a,b)=>a+b.toUpperCase()); }
