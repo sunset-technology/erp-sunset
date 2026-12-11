@@ -77,6 +77,19 @@
   .cc-barra select, .cc-barra input{padding:7px;border:1px solid var(--gris-claro);border-radius:6px;font-size:13px;margin-left:4px;background:#fff;color:var(--texto);}
   .cc-aviso{background:#FDF3D8;color:#7a5a00;border-radius:8px;padding:9px 12px;font-size:12.5px;margin-bottom:14px;}
   .cc-scroll{overflow-x:auto;}
+  .cc-config .btn-mini.activo{background:var(--azul-oscuro);color:#fff;border-color:var(--azul-oscuro);}
+  table.cc-plan td, table.cc-plan th{padding:7px 8px;}
+  table.cc-plan tr.cc-grupo td{background:#f4f7f8;font-weight:700;color:var(--azul-oscuro);font-size:12.5px;}
+  table.cc-plan tr.cc-linea{cursor:pointer;}
+  table.cc-plan tr.cc-linea:hover td{background:#f8fafb;}
+  .cc-det{font-size:11.5px;color:var(--gris);}
+  .cc-big{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin-bottom:14px;}
+  .cc-big .t{background:#fff;border:1px solid var(--gris-claro);border-radius:12px;padding:16px 18px;}
+  .cc-big .t .l{font-size:12.5px;color:var(--gris);}
+  .cc-big .t .v{font-size:28px;font-weight:700;margin:4px 0 2px;}
+  .cc-big .t .s{font-size:12px;color:var(--gris);}
+  table.cc-grid input{width:110px;padding:5px 6px;border:1px solid var(--gris-claro);border-radius:6px;font-size:13px;text-align:right;}
+  table.cc-grid tr.cc-todos td{background:#f4f7f8;}
   .cc-anio{font-size:15px;margin:18px 0 8px;color:var(--azul-oscuro);}
   table.simple th.n, table.simple td.n{text-align:right;white-space:nowrap;}
   table.simple tr.cc-tot td{font-weight:700;border-top:2px solid var(--gris-claro);}
@@ -433,12 +446,10 @@
       </div>
       <div id="vistaCCWrap" style="display:none;">
         <div class="substat-tabs" id="ccSubtabs">
-          <button class="substat-btn" data-cc="resumen" onclick="ccCambiarSub('resumen')">📈 Resumen</button>
-          <button class="substat-btn" data-cc="venta" onclick="ccCambiarSub('venta')">💹 Venta necesaria</button>
-          <button class="substat-btn" data-cc="movimientos" onclick="ccCambiarSub('movimientos')">🧾 Movimientos</button>
-          <button class="substat-btn" data-cc="personas" onclick="ccCambiarSub('personas')">👥 Personas</button>
-          <button class="substat-btn" data-cc="escenarios" onclick="ccCambiarSub('escenarios')">🗂️ Escenarios</button>
-          <button class="substat-btn" data-cc="publicar" onclick="ccCambiarSub('publicar')">📤 Publicar parámetros</button>
+          <button class="substat-btn" data-cc="costos" onclick="ccCambiarSub('costos')">📋 Costos del año</button>
+          <button class="substat-btn" data-cc="resultado" onclick="ccCambiarSub('resultado')">🎯 Venta necesaria</button>
+          <button class="substat-btn" data-cc="resumen" onclick="ccCambiarSub('resumen')">📊 Real vs. presupuesto</button>
+          <button class="substat-btn" data-cc="config" onclick="ccCambiarSub('config')">⚙️ Configuración</button>
         </div>
         <div id="vistaCC"></div>
       </div>
@@ -4496,7 +4507,7 @@ let ccPuedeEditar = null; // true/false según ERP-CC-Edicion; null = no se pudi
 const ccSiteIdCache = {};
 const cc = {
   cargado: false, personas: [], escenarios: [], movimientos: [], parametros: null,
-  sub: "resumen", anio: null, escId: null, compId: "auto",
+  sub: "costos", cfgSub: "escenarios", detalle: false, anio: null, escId: null, compId: "auto",
   f: { mes: "", cat: "", persona: "", origen: "", texto: "" },
 };
 
@@ -4683,23 +4694,32 @@ async function abrirCentroCostos(){
   renderCC();
 }
 function ccRecargar(){ cc.cargado = false; return abrirCentroCostos(); }
-function ccCambiarSub(sub){ cc.sub = sub; renderCC(); }
+const CC_SUB_CONFIG = ["escenarios", "personas", "publicar", "movimientos"];
+function ccCambiarSub(sub){
+  if(sub === "config") sub = cc.cfgSub;
+  if(sub === "venta") sub = "resultado";
+  if(CC_SUB_CONFIG.includes(sub)) cc.cfgSub = sub;
+  cc.sub = sub; renderCC();
+}
 function ccSetAnio(v){ cc.anio = Number(v); cc.escId = null; cc.compId = "auto"; renderCC(); }
 function ccSetEsc(v){ cc.escId = v; cc.compId = "auto"; renderCC(); }
 function ccSetComp(v){ cc.compId = v; renderCC(); }
 function ccIrA(escId, sub){
   const e = ccEsc(escId);
   if(e){ cc.anio = ccN(e.Anio); cc.escId = e.id; cc.compId = "auto"; }
-  cc.sub = sub; renderCC();
+  ccCambiarSub(sub);
 }
 
 function renderCC(){
-  document.querySelectorAll("#ccSubtabs .substat-btn").forEach(b => b.classList.toggle("active", b.dataset.cc === cc.sub));
+  const enConfig = CC_SUB_CONFIG.includes(cc.sub);
+  document.querySelectorAll("#ccSubtabs .substat-btn").forEach(b => b.classList.toggle("active", b.dataset.cc === (enConfig ? "config" : cc.sub)));
   const cont = document.getElementById("vistaCC");
   if(!cc.cargado){ cont.innerHTML = `<div class="panel">Cargando centro de costos…</div>`; return; }
   let h = ccPuedeEditar === false ? `<div class="cc-aviso">🔒 Solo lectura: no estás en el grupo ${escapeHtml(GRUPO_CC_EDICION)}.</div>` : "";
-  if(["resumen", "venta", "movimientos", "publicar"].includes(cc.sub)) h += ccHtmlBarra();
-  h += ({ resumen: ccHtmlResumen, venta: ccHtmlVenta, movimientos: ccHtmlMovimientos, personas: ccHtmlPersonas,
+  if(enConfig) h += `<div class="cc-barra cc-config">${[["escenarios", "🗂️ Escenarios"], ["personas", "👥 Personas"], ["publicar", "📤 Publicar parámetros"], ["movimientos", "🧾 Movimientos uno por uno"]]
+    .map(([k, t]) => `<button class="btn-mini${cc.sub === k ? " activo" : ""}" onclick="ccCambiarSub('${k}')">${t}</button>`).join("")}</div>`;
+  if(["costos", "resultado", "resumen", "movimientos", "publicar"].includes(cc.sub)) h += ccHtmlBarra();
+  h += ({ costos: ccHtmlCostos, resultado: ccHtmlResultado, resumen: ccHtmlResumen, movimientos: ccHtmlMovimientos, personas: ccHtmlPersonas,
           escenarios: ccHtmlEscenarios, publicar: ccHtmlPublicar }[cc.sub])();
   cont.innerHTML = h;
   if(cc.sub === "publicar") ccRecalcularPublicar();
@@ -4732,7 +4752,7 @@ function ccHtmlResumen(){
     ${tc ? tile((delta > 0 ? "+" : "") + usdA(delta), "Δ vs " + escapeHtml(comp.Title), tc.total ? ccPct(delta / tc.total) : "", delta > 0.5 ? "var(--danger)" : "var(--ok)")
          : tile("—", "Sin comparación", e.Tipo === "Real" ? "no hay presupuesto vigente para este año" : "")}
   </div>`;
-  h += ccHtmlFranjaVenta(e, t, comp);
+  h = ccHtmlFranjaVenta(e, t, comp) + h;
   const cats = [...CC_CATEGORIAS, ...Object.keys(t.porCat), ...(tc ? Object.keys(tc.porCat) : [])]
     .filter((c, i, a) => a.indexOf(c) === i && (t.porCat[c] || (tc && tc.porCat[c])));
   const celda = v => `<td class="n">${v ? usdA(v) : '<span style="color:var(--gris)">—</span>'}</td>`;
@@ -4915,6 +4935,8 @@ function ccSupCambio(escId){
   ccSupTmp[escId] = ccSupLeerInputs();
   const e = ccEsc(escId), t = ccTotales(e.id), comp = ccComparacion(e), tc = comp ? ccTotales(comp.id) : null;
   document.getElementById("ccFactRes").innerHTML = ccHtmlFactResultados(e, t, comp, tc, ccSupTmp[escId]);
+  const top = document.getElementById("ccResTop");
+  if(top) top.innerHTML = ccHtmlResTop(e, t, ccSupTmp[escId]);
   document.getElementById("ccSupFuente").innerHTML = ccSupFuenteTxt(e, ccSupuestos(e, comp));
   const b = document.getElementById("ccSupGuardar");
   if(b) b.style.display = "";
@@ -5077,7 +5099,7 @@ function ccVentaCRM(anio){
 // Franja del Resumen: venta objetivo del año vs. venta real (CRM) a medida que pasa el año. El detalle está en la solapa Venta necesaria.
 function ccHtmlFranjaVenta(e, t, comp){
   const base = ccSupuestos(e, comp), s = base ? base.v : null;
-  const ir = `<button class="btn-mini" onclick="ccCambiarSub('venta')">Ver venta necesaria →</button>`;
+  const ir = `<button class="btn-mini" onclick="ccCambiarSub('resultado')">Ver venta necesaria →</button>`;
   const cab = `<div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;"><h3 style="margin:0 auto 0 0;">Venta del año — objetivo vs. real</h3>${ir}</div>`;
   if(!s || s.mb == null) return `<div class="panel">${cab}<div style="font-size:12.5px;color:var(--gris);">Cargá los supuestos en la solapa Venta necesaria para ver el objetivo.</div></div>`;
   const b = ccVentaBase(e, t, s);
@@ -5099,6 +5121,290 @@ function ccHtmlFranjaVenta(e, t, comp){
   h += ccHtmlGraficoFacturacion(e, t, { minimo: es.Vp, objetivo: es.Vo, k: t.total / es.Vp }, crm, meses,
     { titulo: "Venta acumulada: real (CRM) vs. objetivo", real: "Venta ganada (CRM)", plan: null, hasta: hoyM });
   return h + `<div class="motivo-chip" style="max-width:none;margin-top:10px;">Venta real = deals Won del CRM por fecha de adjudicación (valor estimado USD). El objetivo y la mínima se reparten por mes según la estructura de cada mes.</div></div>`;
+}
+// ---- Costos del año (planilla): una fila por persona o gasto, en vez de un movimiento por mes ----
+// Por detrás sigue habiendo un movimiento por mes y concepto en CC_Movimientos: la planilla los agrupa para leer y los
+// regenera al guardar (alta, cambio o baja solo de las celdas que cambiaron).
+const CC_CONC_PERSONA = ["Bruto", "Complemento", "Cargas sociales", "SAC"];
+const CC_CATS_NOMINA = ["Nómina directa", "Nómina indirecta"];
+function ccLineas(e){
+  const map = new Map();
+  ccMovsDe(e.id).forEach(m => {
+    const pid = m.PersonaLookupId ? String(m.PersonaLookupId) : "";
+    const cat = m.Categoria || "Otros", mon = m.Moneda || "USD", fil = m.Filial || "";
+    const key = [cat, pid || "c:" + (m.Concepto || ""), fil, mon].join("|");
+    if(!map.has(key)) map.set(key, { key, cat, pid, filial: fil, moneda: mon, concepto: pid ? null : (m.Concepto || ""), movs: [] });
+    map.get(key).movs.push(m);
+  });
+  const orden = c => { const i = CC_CONC_PERSONA.indexOf(c); return i < 0 ? 9 : i; };
+  return [...map.values()].map(l => {
+    const conceptos = [...new Set(l.movs.map(m => m.Concepto || ""))].sort((a, b) => orden(a) - orden(b) || a.localeCompare(b, "es"));
+    const porMes = {}, porConc = {};
+    l.movs.forEach(m => {
+      const mes = ccN(m.Mes), monto = Number(m.Monto) || 0, c = m.Concepto || "";
+      porMes[mes] = (porMes[mes] || 0) + monto;
+      (porConc[c] = porConc[c] || {})[mes] = (porConc[c][mes] || 0) + monto;
+    });
+    const meses = Object.keys(porMes).map(Number).sort((a, b) => a - b);
+    const p = ccPersona(l.pid);
+    return { ...l, conceptos, porMes, porConc, meses, persona: p, usd: l.movs.reduce((s, m) => s + (Number(m.MontoUSD) || 0), 0),
+      nombre: p ? p.Title : (l.concepto || "(sin concepto)") };
+  }).sort((a, b) => {
+    const ca = CC_CATEGORIAS.indexOf(a.cat), cb = CC_CATEGORIAS.indexOf(b.cat);
+    return (ca < 0 ? 99 : ca) - (cb < 0 ? 99 : cb) || b.usd - a.usd;
+  });
+}
+function ccFijo(vals){ // monto mensual si es igual todos los meses, si no null
+  const v = vals.filter(x => x != null);
+  return v.length && v.every(x => Math.abs(x - v[0]) < 0.5) ? v[0] : null;
+}
+function ccTxtMeses(meses, e){
+  const todos = ccMesesDe(e);
+  if(!meses.length) return "—";
+  if(meses.length === todos.length) return todos.length === 12 ? "todo el año" : `todos (${CC_MESES[todos[0] - 1]}–${CC_MESES[todos[todos.length - 1] - 1]})`;
+  if(meses.length === 1) return "solo " + CC_MESES[meses[0] - 1];
+  const contiguo = meses.every((m, i) => !i || m === meses[i - 1] + 1);
+  return contiguo ? `${CC_MESES[meses[0] - 1]}–${CC_MESES[meses[meses.length - 1] - 1]}` : `${meses.length} meses`;
+}
+const ccMon = (mon, n) => `${escapeHtml(mon)} ${ccMonto(n, 0)}`;
+function ccHtmlCostos(){
+  const e = ccEsc(cc.escId);
+  if(!e) return `<div class="panel">No hay escenarios cargados.</div>`;
+  const lineas = ccLineas(e), t = ccTotales(e.id), editable = ccEditableMovs(e), n = ccMesesDe(e).length;
+  let h = "";
+  if(e.Estado !== "Borrador") h += `<div class="cc-aviso">🔒 ${escapeHtml(e.Title)} está ${escapeHtml(e.Estado)}: solo lectura. Para armar uno nuevo, copialo como presupuesto desde ⚙️ Configuración → Escenarios.</div>`;
+  h += `<div class="cc-big">
+    <div class="t"><div class="l">Costo total ${escapeHtml(String(e.Anio))} (USD)</div><div class="v">${usdA(t.total)}</div><div class="s">${usdA(t.total / n)} por mes · ${lineas.length} líneas</div></div>
+    <div class="t"><div class="l">Tipo de cambio del escenario</div>
+      ${editable ? `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px;font-size:12.5px;">
+          ARS <input type="number" step="any" id="ccTcArs" value="${ccN(e.TC_ARS) ?? ""}" style="width:90px;padding:5px;border:1px solid var(--gris-claro);border-radius:6px;">
+          EUR <input type="number" step="any" id="ccTcEur" value="${ccN(e.TC_EUR) ?? ""}" style="width:70px;padding:5px;border:1px solid var(--gris-claro);border-radius:6px;">
+          <button class="btn-mini" onclick="ccGuardarTC()">Aplicar</button></div>
+        <div class="s" style="margin-top:6px;">Por 1 USD. Al aplicarlo se recalculan los USD de todas las líneas.</div>`
+      : `<div class="v" style="font-size:20px;">ARS ${ccMonto(ccN(e.TC_ARS), 2)} · EUR ${ccMonto(ccN(e.TC_EUR), 4)}</div><div class="s">por 1 USD</div>`}</div>
+  </div>`;
+  h += `<div class="panel"><div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;">
+      <h3 style="margin:0 auto 0 0;">${escapeHtml(e.Title)}</h3>
+      ${editable ? `<button class="btn btn-primario" onclick="ccModalLineaNueva()">➕ Agregar línea</button>` : ""}</div>
+    <div class="cc-scroll"><table class="simple cc-plan"><thead><tr><th>Línea</th><th class="n">Por mes</th><th>Meses</th><th class="n">Año (USD)</th><th class="n">% del total</th></tr></thead><tbody>`;
+  let catAnt = null;
+  lineas.forEach(l => {
+    if(l.cat !== catAnt){
+      catAnt = l.cat;
+      const sub = lineas.filter(x => x.cat === l.cat).reduce((s, x) => s + x.usd, 0);
+      h += `<tr class="cc-grupo"><td colspan="3">${escapeHtml(l.cat)}</td><td class="n">${usdA(sub)}</td><td class="n">${t.total ? ccPct(sub / t.total) : "—"}</td></tr>`;
+    }
+    const fijo = ccFijo(l.meses.map(m => l.porMes[m]));
+    const prom = l.meses.length ? l.meses.reduce((s, m) => s + l.porMes[m], 0) / l.meses.length : 0;
+    const det = l.persona && l.conceptos.length > 1 ? `<div class="cc-det">${l.conceptos.map(c => {
+      const f = ccFijo(l.meses.map(m => (l.porConc[c] || {})[m] ?? null));
+      return `${escapeHtml(c || "—")} ${f != null ? ccMonto(f, 0) : "varía"}`; }).join(" · ")}</div>`
+      : l.persona ? `<div class="cc-det">${escapeHtml(l.conceptos[0] || "")}</div>` : "";
+    h += `<tr class="cc-linea" onclick="ccModalLinea('${escapeHtml(l.key)}')" title="${editable ? "Editar" : "Ver"} mes por mes">
+      <td><strong>${escapeHtml(l.nombre)}</strong>${l.filial ? ` <span class="cc-det">· ${escapeHtml(l.filial)}</span>` : ""}${det}</td>
+      <td class="n">${fijo != null ? ccMon(l.moneda, fijo) : `${ccMon(l.moneda, prom)}<div class="cc-det">promedio, varía por mes</div>`}</td>
+      <td>${escapeHtml(ccTxtMeses(l.meses, e))}</td><td class="n"><strong>${usdA(l.usd)}</strong></td><td class="n">${t.total ? ccPct(l.usd / t.total) : "—"}</td></tr>`;
+  });
+  if(!lineas.length) h += `<tr><td colspan="5" style="color:var(--gris)">Sin líneas cargadas.${editable ? " Agregá la primera con ➕ Agregar línea, o copiá un escenario desde ⚙️ Configuración → Escenarios." : ""}</td></tr>`;
+  h += `<tr class="cc-tot"><td colspan="3">Total</td><td class="n">${usdA(t.total)}</td><td class="n">100%</td></tr></tbody></table></div>
+    <div class="motivo-chip" style="max-width:none;margin-top:10px;">Hacé clic en una línea para ver o cambiar sus montos mes por mes. Las cargas sociales y el SAC se pueden calcular solos desde el bruto y el complemento (${ccPct(ccN(e.CargasSocialesPct) ?? 0.55)} y ${ccPct(ccN(e.SACPct) ?? 0.0833)}).</div></div>`;
+  return h;
+}
+
+// Editor de una línea: grilla mes × concepto. ccLin = estado del modal abierto.
+let ccLin = null;
+function ccModalLineaNueva(){
+  const e = ccEsc(cc.escId);
+  if(!ccEditableMovs(e)) return;
+  const personas = [...cc.personas].filter(p => !ccFecha(p.FechaBaja) || ccFecha(p.FechaBaja) >= `${e.Anio}-01-01`)
+    .sort((a, b) => String(a.Title).localeCompare(String(b.Title), "es")).map(p => [p.id, p.Title]);
+  const conceptos = [...new Set([...CC_CONCEPTOS, ...cc.movimientos.map(x => x.Concepto).filter(Boolean)])];
+  ccAbrirModal(`${ccHeadModal("Agregar línea", escapeHtml(e.Title))}
+    <div class="campo"><label>Categoría</label><select id="ccLnCat">${ccOpts(CC_CATEGORIAS, "", "—")}</select></div>
+    <div class="campo"><label>Persona</label><select id="ccLnPersona" onchange="ccLnPersona()">${ccOpts(personas, "", "— (gasto, sin persona)")}</select>
+      <div class="hint">Con persona en nómina, la línea trae bruto, complemento, cargas sociales y SAC.</div></div>
+    <div class="campo" id="ccLnConcWrap"><label>Concepto</label><input id="ccLnConcepto" list="ccDlConceptos2" placeholder="Estudio contable / gestoría">
+      <datalist id="ccDlConceptos2">${conceptos.map(c => `<option value="${escapeHtml(c)}">`).join("")}</datalist></div>
+    <div class="campo-2"><div class="campo"><label>Filial</label><select id="ccLnFilial">${ccOpts(["AR", "ES", "US"], "", "—")}</select></div>
+      <div class="campo"><label>Moneda</label><select id="ccLnMoneda">${ccOpts(["USD", "ARS", "EUR"], "USD")}</select></div></div>
+    ${ccPieModal("ccLnSiguiente()", "Siguiente →")}`, "480px");
+}
+function ccLnPersona(){
+  const p = ccPersona(ccV("ccLnPersona"));
+  if(!p) return;
+  if(p.Filial) document.getElementById("ccLnFilial").value = p.Filial;
+  if(p.MonedaSueldo) document.getElementById("ccLnMoneda").value = p.MonedaSueldo;
+  const cat = document.getElementById("ccLnCat");
+  if(!cat.value) cat.value = p.Rol === "CEO" ? "CEO" : p.Rol === "Indirecto" ? "Nómina indirecta" : "Nómina directa";
+}
+function ccLnSiguiente(){
+  const cat = ccV("ccLnCat"), pid = ccV("ccLnPersona"), concepto = ccV("ccLnConcepto"), mon = ccV("ccLnMoneda"), fil = ccV("ccLnFilial");
+  if(!cat) return ccErrModal("Elegí la categoría.");
+  const conceptos = pid && CC_CATS_NOMINA.includes(cat) ? [...CC_CONC_PERSONA] : [concepto || (pid ? cat : "")];
+  if(!conceptos[0]) return ccErrModal("Escribí el concepto (por ejemplo, Estudio contable / gestoría).");
+  const key = [cat, pid || "c:" + concepto, fil, mon].join("|");
+  if(ccLineas(ccEsc(cc.escId)).some(l => l.key === key)) return ccErrModal("Esa línea ya existe: cerrá y hacé clic en ella para editarla.");
+  ccModalLinea(null, { key, cat, pid, filial: fil, moneda: mon, concepto: pid ? null : concepto, conceptos, movs: [], porConc: {}, meses: [],
+    persona: ccPersona(pid), nombre: pid ? (ccPersona(pid) || {}).Title : concepto });
+}
+function ccModalLinea(key, nueva){
+  const e = ccEsc(cc.escId), editable = ccEditableMovs(e);
+  const l = nueva || ccLineas(e).find(x => x.key === key);
+  if(!l) return;
+  const meses = ccMesesDe(e), cols = [...l.conceptos];
+  const exist = {};
+  l.movs.forEach(m => { exist[`${ccN(m.Mes)}|${m.Concepto || ""}`] = m; });
+  ccLin = { key: l.key, l, cols, meses, exist, nueva: !!nueva };
+  const ro = editable ? "" : "disabled";
+  const inp = (mes, i) => { const m = exist[`${mes}|${cols[i]}`];
+    return `<input type="number" step="any" data-mes="${mes}" data-col="${i}" value="${m ? ccR(ccN(m.Monto), 2) : ""}" oninput="ccLnTotal()" ${ro}>`; };
+  const fijoCol = i => ccFijo(meses.map(mes => { const m = exist[`${mes}|${cols[i]}`]; return m ? ccN(m.Monto) : null; }));
+  const calc = editable && ["Bruto", "Cargas sociales", "SAC"].every(c => cols.includes(c));
+  const desc = [l.cat, l.filial, l.moneda].filter(Boolean).map(escapeHtml).join(" · ");
+  ccAbrirModal(`${ccHeadModal(`${escapeHtml(l.nombre)}${l.persona && !CC_CATS_NOMINA.includes(l.cat) && cols.length === 1 ? " — " + escapeHtml(cols[0]) : ""}`, desc)}
+    ${editable ? `<div class="hint" style="margin:-6px 0 10px;">Cargá el monto en la fila “Todos los meses” para repetirlo, o cambiá mes por mes. Celda vacía = sin gasto ese mes.</div>` : ""}
+    <div class="cc-scroll" style="max-height:52vh;overflow-y:auto;"><table class="simple cc-grid"><thead><tr><th>Mes</th>${cols.map(c => `<th class="n">${escapeHtml(c || "Monto")}</th>`).join("")}<th class="n">Total mes</th></tr></thead><tbody>
+      ${editable ? `<tr class="cc-todos"><td><strong>Todos los meses</strong></td>${cols.map((c, i) => `<td class="n"><input type="number" step="any" placeholder="${fijoCol(i) != null ? ccR(fijoCol(i), 2) : ""}" oninput="ccLnTodos(${i}, this.value)"></td>`).join("")}<td></td></tr>` : ""}
+      ${meses.map(mes => `<tr><td>${CC_MESES[mes - 1]}</td>${cols.map((c, i) => `<td class="n">${inp(mes, i)}</td>`).join("")}<td class="n" id="ccLnTm${mes}"></td></tr>`).join("")}
+    </tbody></table></div>
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px;">
+      ${calc ? `<button class="btn-mini" onclick="ccLnCalcCargas()">Calcular cargas sociales y SAC</button>` : ""}
+      <div id="ccLnTot" style="margin-left:auto;font-size:13px;"></div></div>
+    ${editable ? `<div class="error-campo" id="ccErr"></div><div class="modal-actions">
+      ${!ccLin.nueva ? `<button class="btn btn-secundario" style="margin-right:auto;color:var(--danger);" onclick="ccBorrarLinea()">🗑 Eliminar línea</button>` : ""}
+      <button class="btn btn-secundario" onclick="cerrarModal('overlayCC')">Cancelar</button>
+      <button class="btn btn-primario" id="ccBtnOk" onclick="ccGuardarLinea()">Guardar</button></div>`
+      : `<div class="modal-actions"><button class="btn btn-secundario" onclick="cerrarModal('overlayCC')">Cerrar</button></div>`}`, cols.length > 2 ? "760px" : "520px");
+  ccLnTotal();
+}
+function ccLnVal(mes, i){
+  const el = document.querySelector(`#ccModal input[data-mes="${mes}"][data-col="${i}"]`);
+  const s = el ? el.value.trim() : "";
+  return s === "" ? null : Number(s);
+}
+function ccLnTodos(i, v){
+  document.querySelectorAll(`#ccModal input[data-col="${i}"][data-mes]`).forEach(el => { el.value = v; });
+  ccLnTotal();
+}
+function ccLnTcDe(mon){
+  const e = ccEsc(cc.escId);
+  return mon === "USD" ? 1 : mon === "ARS" ? ccN(e.TC_ARS) : mon === "EUR" ? ccN(e.TC_EUR) : null;
+}
+function ccLnTotal(){
+  if(!ccLin) return;
+  let tot = 0;
+  ccLin.meses.forEach(mes => {
+    const sm = ccLin.cols.reduce((s, c, i) => s + (ccLnVal(mes, i) || 0), 0);
+    tot += sm;
+    const td = document.getElementById("ccLnTm" + mes);
+    if(td) td.textContent = sm ? ccMonto(sm, 0) : "";
+  });
+  const tc = ccLnTcDe(ccLin.l.moneda);
+  document.getElementById("ccLnTot").innerHTML = `Total del año: <strong>${ccMon(ccLin.l.moneda, tot)}</strong>${tc && ccLin.l.moneda !== "USD" ? ` ≈ <strong>${usdA(tot / tc)}</strong>` : ""}`;
+}
+function ccLnCalcCargas(){
+  const e = ccEsc(cc.escId), cs = ccN(e.CargasSocialesPct) ?? 0.55, sac = ccN(e.SACPct) ?? 0.0833;
+  const ib = ccLin.cols.indexOf("Bruto"), icomp = ccLin.cols.indexOf("Complemento"), ic = ccLin.cols.indexOf("Cargas sociales"), is = ccLin.cols.indexOf("SAC");
+  ccLin.meses.forEach(mes => {
+    const b = ccLnVal(mes, ib), comp = icomp >= 0 ? ccLnVal(mes, icomp) || 0 : 0;
+    const set = (i, v) => { const el = document.querySelector(`#ccModal input[data-mes="${mes}"][data-col="${i}"]`); if(el) el.value = v; };
+    if(b == null){ set(ic, ""); set(is, ""); return; }
+    set(ic, ccR(b * cs, 2)); set(is, ccR((b + comp) * sac, 2));
+  });
+  ccLnTotal();
+}
+async function ccAplicarCambiosMovs(reqs, msgOk){
+  if(!reqs.length){ cerrarModal("overlayCC"); return mostrarToast("Sin cambios"); }
+  const btn = document.getElementById("ccBtnOk");
+  const res = await ccBatch(reqs, (h, t) => { if(btn) btn.textContent = `Guardando ${h} de ${t}…`; });
+  await ccCargar();
+  cerrarModal("overlayCC");
+  renderCC();
+  if(res.errores.length){ console.error(res.errores); mostrarToast(`⚠ ${res.errores.length} de ${reqs.length} cambios fallaron: ${ccMsgError(res.errores[0].msg || res.errores[0].status)}`); }
+  else mostrarToast(msgOk);
+}
+function ccGuardarLinea(){
+  return ccEjecutarModal(async () => {
+    const e = ccEsc(cc.escId), { l, cols, meses, exist } = ccLin;
+    const tc = ccLnTcDe(l.moneda);
+    const ruta = await ccRutaLista("movimientos"), reqs = [];
+    for(const mes of meses) for(let i = 0; i < cols.length; i++){
+      const v = ccLnVal(mes, i), m = exist[`${mes}|${cols[i]}`];
+      if(v != null && isNaN(v)) return ccErrModal(`Monto inválido en ${CC_MESES[mes - 1]}.`);
+      if(v == null){ if(m) reqs.push({ method: "DELETE", url: `${ruta}/items/${m.id}` }); continue; }
+      if(m){
+        if(Math.abs(v - (ccN(m.Monto) || 0)) < 0.005) continue;
+        const t = ccN(m.TipoCambio) || tc;
+        if(!t) return ccErrModal(`Falta el tipo de cambio ${l.moneda} del escenario.`);
+        reqs.push({ method: "PATCH", url: `${ruta}/items/${m.id}/fields`, body: { Monto: v, TipoCambio: t, MontoUSD: ccR(v / t) } });
+      } else {
+        if(!tc) return ccErrModal(`Falta el tipo de cambio ${l.moneda} del escenario: cargalo arriba en Costos del año.`);
+        reqs.push({ method: "POST", url: `${ruta}/items`, body: { fields: ccSinNulos({
+          Title: ccTituloMov(e.Anio, mes, l.cat, l.persona && l.persona.Title, cols[i]), EscenarioLookupId: String(e.id), Anio: Number(e.Anio), Mes: mes,
+          Categoria: l.cat, Concepto: cols[i] || null, PersonaLookupId: l.pid || null, Filial: l.filial || null, Moneda: l.moneda,
+          Monto: v, TipoCambio: tc, MontoUSD: ccR(v / tc), Origen: e.Tipo === "Real" ? "Confirmado" : "Estimado", Fuente: "Planilla" }) } });
+      }
+    }
+    await ccAplicarCambiosMovs(reqs, `${l.nombre}: ${reqs.length} cambio(s) guardado(s)`);
+  });
+}
+function ccBorrarLinea(){
+  const { l } = ccLin;
+  if(!confirm(`¿Eliminar la línea "${l.nombre}" (${l.movs.length} movimientos)? Van a la papelera del sitio.`)) return;
+  return ccEjecutarModal(async () => {
+    const ruta = await ccRutaLista("movimientos");
+    await ccAplicarCambiosMovs(l.movs.map(m => ({ method: "DELETE", url: `${ruta}/items/${m.id}` })), `Línea "${l.nombre}" eliminada`);
+  });
+}
+async function ccGuardarTC(){
+  const e = ccEsc(cc.escId);
+  if(!ccEditableMovs(e)) return;
+  const nuevo = { ARS: ccNumIn("ccTcArs"), EUR: ccNumIn("ccTcEur") };
+  if([nuevo.ARS, nuevo.EUR].some(x => x == null || isNaN(x) || x <= 0)) return mostrarToast("Cargá los dos tipos de cambio (mayores que cero).");
+  const viejo = { ARS: ccN(e.TC_ARS), EUR: ccN(e.TC_EUR) };
+  if(nuevo.ARS === viejo.ARS && nuevo.EUR === viejo.EUR) return mostrarToast("Sin cambios");
+  // Solo se recalculan los movimientos que usan el TC del escenario (los que tienen un TC propio del mes, no)
+  const movs = ccMovsDe(e.id).filter(m => nuevo[m.Moneda] != null && nuevo[m.Moneda] !== viejo[m.Moneda] && Math.abs((ccN(m.TipoCambio) || 0) - (viejo[m.Moneda] || 0)) < 1e-6);
+  if(!confirm(`Tipo de cambio: ARS ${viejo.ARS} → ${nuevo.ARS}, EUR ${viejo.EUR} → ${nuevo.EUR}.\nSe recalculan los USD de ${movs.length} movimientos. ¿Seguir?`)) return;
+  try{
+    mostrarToast("Aplicando el tipo de cambio…");
+    await ccActualizar("escenarios", e.id, { TC_ARS: nuevo.ARS, TC_EUR: nuevo.EUR });
+    Object.assign(e, { TC_ARS: nuevo.ARS, TC_EUR: nuevo.EUR });
+    const ruta = await ccRutaLista("movimientos");
+    const res = await ccBatch(movs.map(m => ({ method: "PATCH", url: `${ruta}/items/${m.id}/fields`, body: { TipoCambio: nuevo[m.Moneda], MontoUSD: ccR(ccN(m.Monto) / nuevo[m.Moneda]) } })));
+    await ccCargar();
+    renderCC();
+    mostrarToast(res.errores.length ? `⚠ ${res.errores.length} movimientos no se pudieron recalcular` : `Tipo de cambio aplicado (${movs.length} movimientos)`);
+  } catch(err){ ccError(err); }
+}
+
+// ---- Venta necesaria: los tres números arriba; supuestos y cascada completa plegados ----
+function ccHtmlResultado(){
+  const e = ccEsc(cc.escId);
+  if(!e) return `<div class="panel">No hay escenarios cargados.</div>`;
+  const t = ccTotales(e.id), comp = ccComparacion(e), tc = comp ? ccTotales(comp.id) : null;
+  const base = ccSupuestos(e, comp), v = ccSupTmp[e.id] || (base ? base.v : ccSupNorm(null));
+  return `<div id="ccResTop">${ccHtmlResTop(e, t, v)}</div>
+    <details ${cc.detalle ? "open" : ""} ontoggle="cc.detalle = this.open" style="margin-top:4px;">
+      <summary style="cursor:pointer;font-weight:700;font-size:13.5px;color:var(--azul-oscuro);margin-bottom:12px;">Cambiar los supuestos y ver el detalle por escenario</summary>
+      ${ccHtmlFacturacion(e, t, comp, tc)}
+    </details>`;
+}
+function ccHtmlResTop(e, t, v){
+  const s = ccSupNorm(v), b = ccVentaBase(e, t, s), anio = ccN(e.Anio);
+  const ok = s.mb != null && b.k > 0, es = ok ? ccVentaEscenarios(b, s) : null;
+  const big = (l, val, sub, color) => `<div class="t"><div class="l">${l}</div><div class="v"${color ? ` style="color:${color}"` : ""}>${val}</div><div class="s">${sub}</div></div>`;
+  let h = `<div class="cc-big">
+    ${big(`Costo de la empresa ${anio}`, usdA(b.E), `${usdA(b.E / b.n)} por mes · sin comisiones${b.otros ? ` · incluye ${usdA(b.otros)} a estimar` : ""}`)}
+    ${big("Piso de venta", es && es.Vp != null ? usdA(es.Vp) : "—", ok ? `lo mínimo para cubrir los costos, sin ganancia · ${usdA(es.Vp / b.n)} por mes` : "falta el margen bruto", CC_COL.minimo)}
+    ${big("Venta objetivo", es && es.Vo != null ? usdA(es.Vo) : "—", ok ? (es.Vo != null ? `cubre los costos, deja ${ccR(s.obj.meses || 0, 1)} meses de nómina de reserva y ${usdA(s.obj.rep || 0)} de reparto` : "inalcanzable con estos supuestos") : "falta el margen bruto", CC_COL.objetivo)}
+  </div>`;
+  const sup = ok ? `Supuestos: margen bruto ${ccPct(s.mb)} · costos indirectos ${ccPct(s.ind || 0)} · ganancias ${ccPct(s.gan || 0)} · comisión en el objetivo ${ccPct(s.obj.com || 0)}${s.caja ? ` · caja al 1/1 ${usdA(s.caja)}` : ""}.`
+    : "Falta cargar el margen bruto: abrí “Cambiar los supuestos” acá abajo.";
+  const crm = ccVentaCRM(anio), erp = ccFacturacionERP(anio), avance = [];
+  if(crm.hayDatos) avance.push(`Vendido en ${anio} (deals Won): <strong>${usdA(crm.total)}</strong>${es && es.Vo ? ` · ${ccPct(crm.total / es.Vo)} del objetivo` : ""}`);
+  if(erp.hayDatos) avance.push(`Facturación ${anio} en el ERP: <strong>${usdA(erp.totEnv + erp.totPend)}</strong>`);
+  return h + `<div class="panel" style="font-size:13px;line-height:1.7;">${sup}${avance.length ? "<br>" + avance.join(" · ") : ""}</div>`;
 }
 // ---- 2. Movimientos ----
 function ccHtmlMovimientos(){
@@ -5351,7 +5657,7 @@ function ccHtmlEscenarios(){
         acc.push(btn("⧉ Copiar como presupuesto", `ccModalCopiar('${id}')`));
         if(e.Estado === "Borrador") acc.push(btn("🗑 Eliminar", `ccModalEliminarEsc('${id}')`));
       }
-      acc.push(btn("Ver resumen", `ccIrA('${id}','resumen')`));
+      acc.push(btn("Ver costos", `ccIrA('${id}','costos')`));
       return `<tr><td><strong>${escapeHtml(e.Title)}</strong>${e.Vigente ? ' <span title="Presupuesto vigente">⭐</span>' : ""}${e.Notas ? `<span class="motivo-chip">${escapeHtml(String(e.Notas).slice(0, 160))}</span>` : ""}</td>
         <td>${escapeHtml(e.Tipo)}</td><td><span class="cc-chip ${escapeHtml(e.Estado)}">${escapeHtml(e.Estado)}</span></td>
         <td>${CC_MESES[meses[0] - 1]}–${CC_MESES[meses[meses.length - 1] - 1]}</td><td class="n">${t.n}</td><td class="n">${usdA(t.total)}</td>
